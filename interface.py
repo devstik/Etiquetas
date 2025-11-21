@@ -1,1824 +1,1369 @@
+import sys
 import math
-from pprint import pprint
-import pyodbc
-import pandas as pd
-import customtkinter as ctk
-from tkinter import Text, messagebox, ttk
-from tkinter import Toplevel, Label, Entry
-from datetime import datetime
-import pytz
-import re
 import os
-import qrcode
 import json
-from PIL import Image, ImageWin
-import tkinter as tk
+import time
 import threading
+import re
+import sqlite3
+import requests
 import unicodedata
-from escpos.printer import Usb
+import pandas as pd
+import qrcode
+import pytz
+from datetime import datetime, timedelta
+from pprint import pprint
+
+# Importações PySide6
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
+                               QHBoxLayout, QPushButton, QLineEdit, QLabel, 
+                               QTabWidget, QTableWidget, QTableWidgetItem, 
+                               QHeaderView, QAbstractItemView, QDialog, 
+                               QFormLayout, QGroupBox, QMessageBox, QCompleter,
+                               QFrame, QSizePolicy, QGridLayout, QScrollArea)
+from PySide6.QtCore import Qt, QTimer, QSize, Signal, Slot, QObject, QThread
+from PySide6.QtGui import QIcon, QFont, QColor, QAction
+
+# Importações Específicas de Windows/Hardware
+from PIL import Image, ImageWin
 import win32print
 import win32ui
-import requests
-import sqlite3
-import time #  Importa time
 
+# --- CONSTANTES E VARIÁVEIS GLOBAIS ---
 PESO_LABEL      = "Peso (KG)"
 TAMBORES_LABEL  = "Tambores"
-
-icon = "C:/FichaArtigo/icon_form.ico"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.9.3" # Versão High-DPI e Anti-aliasing
+DATABASE_NAME = "cache.db"
+SCHEDULED_HOURS = [6, 14, 22]
 
 data_atual = datetime.now()
 data_formatada = data_atual.strftime("%d/%m/%Y")
 
-#  Constantes do SQLite 
-DATABASE_NAME = "cache.db"
-#  Constantes de Atualização Periódica ---
-CACHE_UPDATE_INTERVAL_SECONDS = 300 # 5 minutos (300 segundos)
+# --- ESTILOS VISUAIS CLARO (QSS) - TEMA PADRÃO ---
+# Alterações: outline: 0 para remover serrilhado, bordas de 1px para suavidade.
+LIGHT_STYLESHEET = """
+/* Estilo Global */
+QMainWindow, QDialog {
+    background-color: #F8F9FA;
+}
 
-#  Função para Inspecionar e Imprimir o Status do Cache ---
-def check_and_print_cache_status(nome_tabela, num_samples=5):
-    """Conecta-se ao cache.db, imprime o status e os primeiros N registros de uma tabela."""
-    try:
-        conn = sqlite3.connect(DATABASE_NAME)
-        cursor = conn.cursor()
-        
-        # 1. Obter a contagem total
-        cursor.execute(f"SELECT COUNT(*) FROM {nome_tabela}")
-        count = cursor.fetchone()[0]
+/* Abas */
+QTabWidget::pane {
+    border: 1px solid #E5E7EB;
+    background: #FFFFFF;
+    border-radius: 8px;
+    margin-top: 2px;
+}
+QTabBar::tab {
+    background: #F3F4F6;
+    color: #4B5563;
+    padding: 10px 24px;
+    font-size: 13px;
+    font-weight: 600;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 4px;
+    border: 1px solid transparent;
+}
+QTabBar::tab:selected {
+    background: #A31D1D;
+    color: white;
+    border-bottom: 1px solid #A31D1D;
+}
+QTabBar::tab:hover:!selected {
+    background: #E5E7EB;
+    color: #1F2937;
+}
 
-        # 2. Obter os N primeiros registros
-        cursor.execute(f"SELECT * FROM {nome_tabela} LIMIT {num_samples}")
-        registros = cursor.fetchall()
-        
-        if count > 0:
-            print(f"\n=======================================================")
-            print(f"✅ CACHE DE DADOS (SQLite) - Tabela '{nome_tabela.upper()}'")
-            print(f"   Status: {count} registros salvos com sucesso.")
-            
-            # Pega os nomes das colunas
-            cursor.execute(f"PRAGMA table_info({nome_tabela})")
-            colunas = [info[1] for info in cursor.fetchall()]
-            print(f"   Colunas: {colunas}")
-            
-            print(f"   Amostra dos primeiros {num_samples} registros (Ordem, Qtd, SKU...):")
-            for linha in registros:
-                # Imprime apenas os 4 primeiros campos para brevidade
-                print(f"   > {linha[:4]}...") 
-            
-            if count > num_samples:
-                print(f"   ... e mais {count - num_samples} registros.")
-            print(f"=======================================================")
-        else:
-            print(f"\n=======================================================")
-            print(f"⚠️ CACHE DE DADOS (SQLite) - Tabela '{nome_tabela.upper()}'")
-            print("   Status: Tabela vazia. O cache será populado pela thread de atualização periódica.")
-            print(f"=======================================================")
-            
-        conn.close()
-        
-    except sqlite3.OperationalError as e:
-        print(f"❌ Erro ao inspecionar a tabela '{nome_tabela}' no cache: {e}")
-    except Exception as e:
-        print(f"❌ Erro inesperado ao verificar cache: {e}")
+/* Botões */
+QPushButton {
+    background-color: #A31D1D;
+    color: white;
+    font-weight: 600;
+    font-size: 13px;
+    border-radius: 6px;
+    padding: 10px 20px;
+    border: none;
+    min-height: 38px;
+}
+QPushButton:hover {
+    background-color: #C02828;
+}
+QPushButton:pressed {
+    background-color: #751212;
+}
+QPushButton:disabled {
+    background-color: #D1D5DB;
+    color: #9CA3AF;
+}
 
-# --- Funções de Gerenciamento do SQLite ---
+/* Campos de Texto */
+QLineEdit {
+    padding: 8px 12px;
+    border: 1px solid #D1D5DB;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #1F2937;
+    background-color: white;
+    min-height: 36px;
+}
+QLineEdit:read-only {
+    background-color: #F9FAFB; 
+    color: #4B5563;
+    border: 1px solid #E5E7EB;
+    font-weight: 500;
+}
+QLineEdit:focus {
+    border: 2px solid #A31D1D;
+    background-color: #FFFBFB;
+}
+QLineEdit:hover:!read-only {
+    border-color: #9CA3AF;
+}
+
+/* Tabelas - REMOÇÃO DE SERRILHADO */
+QTableWidget {
+    font-size: 13px;
+    alternate-background-color: #F9FAFB;
+    selection-background-color: #FEE2E2;
+    selection-color: #991B1B;
+    border: 1px solid #E5E7EB;
+    border-radius: 8px;
+    gridline-color: #F3F4F6;
+    outline: 0; /* Remove a linha pontilhada serrilhada */
+}
+QTableWidget::item {
+    padding: 8px;
+    border: none;
+}
+QTableWidget::item:selected {
+    background-color: #FEE2E2;
+    color: #991B1B;
+    border: none;
+}
+QTableWidget::item:focus {
+    outline: none;
+    border: none;
+}
+QHeaderView::section {
+    background-color: #A31D1D;
+    color: white;
+    padding: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* Grupos */
+QGroupBox {
+    font-weight: 600;
+    font-size: 13px;
+    border: 1px solid #E5E7EB;
+    border-radius: 8px;
+    margin-top: 16px;
+    padding-top: 16px;
+    padding-bottom: 10px;
+    background-color: white;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 15px;
+    padding: 0 8px;
+    color: #A31D1D;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+/* Labels */
+QLabel {
+    font-size: 13px;
+    color: #374151;
+    font-weight: 500;
+}
+
+/* ScrollArea */
+QScrollArea {
+    border: none;
+    background-color: transparent;
+}
+"""
+
+# --- ESTILOS VISUAIS ESCURO (QSS) - TEMA DARK ---
+DARK_STYLESHEET = """
+/* Estilo Global */
+QMainWindow, QDialog {
+    background-color: #1E1E1E; /* Fundo Escuro */
+    color: #E0E0E0;
+}
+
+/* Abas */
+QTabWidget::pane {
+    border: 1px solid #3A3A3A; /* Borda Escura Suave */
+    background: #2D2D30;
+    border-radius: 8px;
+    margin-top: 2px;
+}
+QTabBar::tab {
+    background: #3A3A3A;
+    color: #E0E0E0;
+    padding: 10px 24px;
+    font-size: 13px;
+    font-weight: 600;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 4px;
+    border: 1px solid transparent;
+}
+QTabBar::tab:selected {
+    background: #A31D1D; 
+    color: white;
+    border-bottom: 1px solid #A31D1D;
+}
+QTabBar::tab:hover:!selected {
+    background: #4A4A4A;
+    color: #FFFFFF;
+}
+
+/* Botões */
+QPushButton {
+    background-color: #A31D1D;
+    color: white;
+    font-weight: 600;
+    font-size: 13px;
+    border-radius: 6px;
+    padding: 10px 20px;
+    border: none;
+    min-height: 38px;
+}
+QPushButton:hover {
+    background-color: #C02828;
+}
+QPushButton:pressed {
+    background-color: #751212;
+}
+QPushButton:disabled {
+    background-color: #4A4A4A; 
+    color: #9CA3AF;
+}
+
+/* Campos de Texto */
+QLineEdit {
+    padding: 8px 12px;
+    border: 1px solid #3A3A3A;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #E0E0E0;
+    background-color: #2D2D30; 
+    min-height: 36px;
+}
+QLineEdit:read-only {
+    background-color: #3A3A3A; 
+    color: #B0B0B0;
+    border: 1px solid #3A3A3A;
+    font-weight: 500;
+}
+QLineEdit:focus {
+    border: 2px solid #A31D1D;
+    background-color: #252526; 
+}
+QLineEdit:hover:!read-only {
+    border-color: #5A5A5A;
+}
+
+/* Tabelas - REMOÇÃO DE SERRILHADO */
+QTableWidget {
+    font-size: 13px;
+    alternate-background-color: #2D2D30; 
+    selection-background-color: #751212; 
+    selection-color: #FFFFFF;
+    border: 1px solid #3A3A3A;
+    border-radius: 8px;
+    gridline-color: #3A3A3A;
+    background-color: #1E1E1E;
+    outline: 0; /* Remove linha pontilhada */
+}
+QTableWidget::item {
+    padding: 8px;
+    color: #E0E0E0;
+    border: none;
+}
+QTableWidget::item:selected {
+    background-color: #751212;
+    border: none;
+}
+QTableWidget::item:focus {
+    outline: none;
+    border: none;
+}
+QHeaderView::section {
+    background-color: #A31D1D;
+    color: white;
+    padding: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* Grupos */
+QGroupBox {
+    font-weight: 600;
+    font-size: 13px;
+    border: 1px solid #3A3A3A;
+    border-radius: 8px;
+    margin-top: 16px;
+    padding-top: 16px;
+    padding-bottom: 10px;
+    background-color: #2D2D30; 
+    color: #E0E0E0;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 15px;
+    padding: 0 8px;
+    color: #A31D1D;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+/* Labels */
+QLabel {
+    font-size: 13px;
+    color: #E0E0E0;
+    font-weight: 500;
+}
+
+/* ScrollArea */
+QScrollArea {
+    border: none;
+    background-color: transparent;
+}
+
+/* Campo de Peso especial (para manter visível) */
+OrderDetailsDialog QLineEdit[style*="font-weight: bold; font-size: 18px;"] {
+    color: #FFC107; 
+    border: 2px solid #FFC107;
+    background-color: #2D2D30;
+}
+"""
+
+# --- SISTEMA DE SINAIS ---
+class WorkerSignals(QObject):
+    finished = Signal()
+    error = Signal(str)
+    result = Signal(object)
+    data_updated = Signal()
+
+global_signals = WorkerSignals()
+
+# --- LÓGICA DE NEGÓCIO ---
+
 def init_db():
-    """Cria o banco de dados e as tabelas se não existirem."""
     conn = sqlite3.connect(DATABASE_NAME)
     cursor = conn.cursor()
-
-    # Tabela para Dados Principais (ordens)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS ordens (
-            NrOrdem TEXT PRIMARY KEY,
-            Qtd REAL,
-            SKU TEXT,
-            DtPedido TEXT,
-            Cliente TEXT,
-            Maquina TEXT,
-            PedidoEspecial TEXT,
-            MetrosEstimados REAL,
-            Caixa TEXT
+            NrOrdem TEXT PRIMARY KEY, Qtd REAL, SKU TEXT, DtPedido TEXT,
+            Cliente TEXT, Maquina TEXT, PedidoEspecial TEXT, MetrosEstimados REAL, Caixa TEXT
         )
     """)
-
-    # Tabela para Gramatura (gramaturaByArtigo) - Usada para cache de Gramatura
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS gramaturas (
-            ArtigoCompleto TEXT PRIMARY KEY,
-            Gramatura REAL,
-            CdMae INTEGER
+            ArtigoCompleto TEXT PRIMARY KEY, Gramatura REAL, CdMae INTEGER
         )
     """)
-
-    # Tabela para Operador (operador)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS operadores (
-            Matricula TEXT PRIMARY KEY,
-            Operador TEXT
+            Matricula TEXT PRIMARY KEY, Operador TEXT
         )
     """)
-
     conn.commit()
     conn.close()
-    print("✅ Banco de dados SQLite inicializado.")
 
-# Função Auxiliar para salvar ordens no DB  >>>
 def _save_ordens_data(data):
-    """Salva a lista de ordens (data) na tabela 'ordens'."""
     try:
         conn = sqlite3.connect(DATABASE_NAME)
         cursor = conn.cursor()
-        
         for item in data:
             metros_estimados = item.get("MetrosEstimados")
             try:
-                # Usa .replace(',', '.') para garantir que a API data (se vier com vírgula) seja float
                 metros_estimados = float(str(metros_estimados).replace(',', '.'))
             except (ValueError, TypeError):
-                metros_estimados = 0.0 # Define 0.0 se for inválido/nulo
-                
+                metros_estimados = 0.0
             cursor.execute("""
                 REPLACE INTO ordens (NrOrdem, Qtd, SKU, DtPedido, Cliente, Maquina, PedidoEspecial, MetrosEstimados, Caixa)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                item.get("NrOrdem"), 
-                item.get("Qtd"), 
-                item.get("SKU"), 
-                item.get("DtPedido"), 
-                item.get("Cliente"), 
-                item.get("Maquina"), 
-                item.get("PedidoEspecial"), 
-                metros_estimados, 
-                item.get("Caixa")
-            ))
+            """, (item.get("NrOrdem"), item.get("Qtd"), item.get("SKU"), item.get("DtPedido"), 
+                  item.get("Cliente"), item.get("Maquina"), item.get("PedidoEspecial"), 
+                  metros_estimados, item.get("Caixa")))
         conn.commit()
         conn.close()
-        
     except Exception as e:
-        print(f"❌ Erro ao salvar dados de ordens no cache: {e}")
+        print(f"Erro salvar cache ordens: {e}")
 
-# <<< NOVO: FUNÇÃO DE BUSCA/ATUALIZAÇÃO PERIÓDICA DE ORDEM >>>
 def fetch_and_update_ordens_cache():
-    """Busca dados da API (tinturariaDados) e atualiza a tabela 'ordens'."""
     try:
         base_url = "http://168.190.90.2:5000//consulta/tinturariaDados"
         response = requests.get(base_url, timeout=10)
-        
         if response.status_code == 200:
             data = response.json()
             if data and isinstance(data, list):
                 _save_ordens_data(data)
-                print("✅ ATUALIZAÇÃO PERIÓDICA: Cache de ordens atualizado com sucesso.")
                 return True
-            else:
-                print("⚠️ ATUALIZAÇÃO PERIÓDICA: API de ordens retornou dados vazios ou inválidos.")
-        else:
-            print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro HTTP {response.status_code} ao buscar dados de ordens.")
-    except requests.exceptions.RequestException as e:
-        print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro de conexão com a API de Ordens: {e}")
     except Exception as e:
-        print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro inesperado ao atualizar cache de ordens: {e}")
+        print(f"Erro update ordens: {e}")
     return False
 
-def run_periodic_ordens_update():
-    """Função que roda em loop infinito para manter o cache de ordens atualizado."""
-    time.sleep(10) # Aguarda 10s para a aplicação iniciar
-    print(f"\n[CACHE MANAGER] Início da atualização periódica do cache de ORDEM (a cada {CACHE_UPDATE_INTERVAL_SECONDS}s).")
-    
-    # Executa a primeira vez imediatamente, depois entra no loop
-    fetch_and_update_ordens_cache() 
-    
-    while True:
-        try:
-            # Espera o intervalo
-            time.sleep(CACHE_UPDATE_INTERVAL_SECONDS)
-            # Atualiza
-            fetch_and_update_ordens_cache()
-            
-        except Exception as e:
-            print(f"❌ ERRO GRAVE no loop periódico de ORDEM: {e}. Tentando novamente em 30s.")
-            time.sleep(30)
-
-
-#  FUNÇÃO DE BUSCA/ATUALIZAÇÃO PERIÓDICA DE OPERADORES >>>
 def fetch_and_update_operadores_cache():
-    """Busca todos os operadores da API e atualiza a tabela 'operadores'."""
     try:
         base_url = "http://168.190.90.2:5000//consulta/operador"
         response = requests.get(base_url, timeout=10)
-        
         if response.status_code == 200:
             data = response.json()
-            
             if isinstance(data, list) and data:
                 conn = sqlite3.connect(DATABASE_NAME)
                 cursor = conn.cursor()
-                
-                # Otimização: Limpa a tabela antes de inserir todos os novos dados
                 cursor.execute("DELETE FROM operadores")
-                
                 for item in data:
-                    matricula = str(item.get("Matricula")).strip()
-                    nome_operador = item.get("Operador")
-                    
-                    if matricula and nome_operador:
-                        cursor.execute("""
-                            REPLACE INTO operadores (Matricula, Operador)
-                            VALUES (?, ?)
-                        """, (matricula, nome_operador))
-                
+                    cursor.execute("REPLACE INTO operadores (Matricula, Operador) VALUES (?, ?)", 
+                                   (str(item.get("Matricula")).strip(), item.get("Operador")))
                 conn.commit()
                 conn.close()
-                print("✅ ATUALIZAÇÃO PERIÓDICA: Cache de operadores atualizado com sucesso.")
                 return True
-            else:
-                print("⚠️ ATUALIZAÇÃO PERIÓDICA: API de Operadores retornou dados vazios ou inválidos.")
-                
-        else:
-            print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro HTTP {response.status_code} ao buscar lista de operadores.")
-            
-    except requests.exceptions.RequestException as e:
-        print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro de conexão com a API de Operadores: {e}")
     except Exception as e:
-        print(f"❌ ATUALIZAÇÃO PERIÓDICA: Erro inesperado ao atualizar cache de operadores: {e}")
+        print(f"Erro update operadores: {e}")
     return False
 
-def run_periodic_operadores_update():
-    """Função que roda em loop infinito para manter o cache de operadores atualizado."""
-    time.sleep(20) # Aguarda 20s para a aplicação iniciar
-    print(f"[CACHE MANAGER] Início da atualização periódica do cache de OPERADORES (a cada {CACHE_UPDATE_INTERVAL_SECONDS}s).")
-    
-    # Executa a primeira vez imediatamente, depois entra no loop
-    fetch_and_update_operadores_cache()
-    
+def run_periodic_ordens_update():
+    time.sleep(5)
+    fetch_and_update_ordens_cache()
     while True:
         try:
-            # Espera o intervalo
-            time.sleep(CACHE_UPDATE_INTERVAL_SECONDS)
-            # Atualiza
+            time.sleep(3600) 
+            now = datetime.now().hour
+            if now in SCHEDULED_HOURS:
+                 fetch_and_update_ordens_cache()
+        except Exception:
+            time.sleep(60)
+
+def run_periodic_operadores_update():
+    time.sleep(10)
+    fetch_and_update_operadores_cache()
+    while True:
+        try:
+            time.sleep(3600 * 4)
             fetch_and_update_operadores_cache()
-            
-        except Exception as e:
-            print(f"❌ ERRO GRAVE no loop periódico de OPERADOR: {e}. Tentando novamente em 30s.")
-            time.sleep(30)
-# --- Fim das Funções de Atualização Periódica ---
+        except Exception:
+            time.sleep(60)
 
-
-# --- Função para dividir Artigo e Cor ---
-# ... (Função dividir_artigo_cor permanece inalterada) ...
 def dividir_artigo_cor(texto_completo):
-    # ... (código) ...
-    if not texto_completo:
-        return "", ""
-    
-    # Lista de cores comuns para identificar
-    cores = [
-        'preto', 'branco', 'azul', 'vermelho', 'verde', 'amarelo', 
-        'cinza', 'rosa', 'roxo', 'laranja', 'marrom', 'bege',
-        'nude', 'cru', 'natural', 'colorido', 'estampado'
-    ]
-    
+    if not texto_completo: return "", ""
+    cores = ['preto', 'branco', 'azul', 'vermelho', 'verde', 'amarelo', 'cinza', 'rosa', 'roxo', 'laranja', 'marrom', 'bege', 'nude', 'cru', 'natural', 'colorido', 'estampado']
     texto_lower = texto_completo.lower()
-    
-
     padrao_medida = r'(.*?)\s*(\d*\s*(?:mm|cm))\s+(.+)'
     match_medida = re.search(padrao_medida, texto_completo, re.IGNORECASE)
-    
     if match_medida:
-        # Artigo = Grupo 1 + Grupo 2 (tudo até a medida)
-        artigo = f"{match_medida.group(1).strip()} {match_medida.group(2).strip()}"
-        # Cor = Grupo 3 (tudo depois da medida)
-        cor = match_medida.group(3).strip()
-        
-        return artigo.strip(), cor.strip()
-    
-    # Padrão 2: Procura por cores conhecidas
+        return f"{match_medida.group(1).strip()} {match_medida.group(2).strip()}", match_medida.group(3).strip()
     for cor_palavra in cores:
         if cor_palavra in texto_lower:
             pos = texto_lower.find(cor_palavra)
-            artigo = texto_completo[:pos].strip()
-            cor = texto_completo[pos:].strip()
-            return artigo, cor
-    
-    # Padrão 3: Se tiver "c/" ou "com", divide ali
-    for separador in [' c/', ' com ']:
-        if separador in texto_lower:
-            pos = texto_lower.find(separador)
-            # Volta um pouco para pegar a palavra anterior
-            palavras_antes = texto_completo[:pos].strip().split()
-            if len(palavras_antes) > 0:
-                # Pega a última palavra antes do separador como início da cor
-                ultima_palavra_pos = texto_completo[:pos].rfind(palavras_antes[-1])
-                artigo = texto_completo[:ultima_palavra_pos].strip()
-                cor = texto_completo[ultima_palavra_pos:].strip()
-                return artigo, cor
-    
-    # Se não encontrou nenhum padrão, retorna tudo como artigo
+            return texto_completo[:pos].strip(), texto_completo[pos:].strip()
+    if ' - ' in texto_completo:
+        parts = texto_completo.split(' - ')
+        return parts[0], parts[1] if len(parts)>1 else ""
     return texto_completo, ""
-# ...
 
-#  Busca Gramatura pelo Artigo + Cor (COM CACHE - AINDA SOB DEMANDA) >>>
-# ... (fetch_gramatura_by_artigo permanece inalterada, pois é sob demanda) ...
-def fetch_gramatura_by_artigo(artigo_nome_completo):
-    """
-    Busca a gramatura de um artigo completo (Artigo + Cor) na API.
-    Se falhar, tenta o cache SQLite.
-    Sempre atualiza o cache SQLite se a API estiver disponível.
-    """
-    # 1. TENTATIVA DE BUSCA DA API
+def clean_float_for_qr(text):
+    """Limpa o texto de um campo numérico para o QR Code"""
+    if not text: return ""
+    s = str(text).strip()
+    s_no_thousands = s.replace('.', '')
+    clean_s = s_no_thousands.replace(',', '.')
+    
     try:
-        base_url = "http://168.190.90.2:5000//consulta/gramaturaByArtigo"
-        params = {"artigo_nome": artigo_nome_completo} 
-        response = requests.get(base_url, params=params, timeout=10)
+        val = float(clean_s)
+        if val == int(val):
+            return str(int(val))
+        return str(val).rstrip('0').rstrip('.')
+    except ValueError:
+        return s.replace(',', '.')
 
-        if response.status_code == 200:
-            data = response.json()
-            
-            if isinstance(data, dict):
-                gramatura_str = str(data.get("Gramatura", "0.00")).replace(',', '.')
-                cd_mae = data.get("CdMae")
-                
-                # ATUALIZA O CACHE
-                try:
-                    conn = sqlite3.connect(DATABASE_NAME)
-                    cursor = conn.cursor()
-                    cursor.execute("""
-                        REPLACE INTO gramaturas (ArtigoCompleto, Gramatura, CdMae)
-                        VALUES (?, ?, ?)
-                    """, (artigo_nome_completo, gramatura_str, cd_mae))
-                    conn.commit()
-                    conn.close()
-                    print(f"✅ Gramatura para {artigo_nome_completo} salva no cache (sob demanda).")
-                except Exception as e:
-                    print(f"❌ Erro ao atualizar cache de gramatura: {e}")
-                    
-                return gramatura_str
-            else:
-                return "0.00"
-            
-        elif response.status_code == 404:
-            print(f"❌ Gramatura não encontrada na API para {artigo_nome_completo}. Tentando cache...")
-        else:
-            print(f"❌ Erro HTTP {response.status_code} ao buscar gramatura: {response.text}. Tentando cache...")
-
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Erro de conexão com a API de Gramatura: {e}. Tentando cache...")
-    except Exception as e:
-        print(f"❌ Erro inesperado ao tentar API de Gramatura: {e}. Tentando cache...")
-        
-    # 2. BUSCA DO CACHE SQLite
+def fetch_gramatura_by_artigo(artigo_nome_completo):
     try:
         conn = sqlite3.connect(DATABASE_NAME)
         cursor = conn.cursor()
         cursor.execute("SELECT Gramatura FROM gramaturas WHERE ArtigoCompleto = ?", (artigo_nome_completo,))
         result = cursor.fetchone()
         conn.close()
-        
-        if result:
-            gramatura_cache = str(result[0]).replace(',', '.') 
-            print(f"✅ Gramatura {gramatura_cache} carregada do cache para {artigo_nome_completo}.")
-            return gramatura_cache
-    except Exception as e:
-        print(f"❌ Erro ao ler cache de gramatura: {e}")
-        
-    return "0.00"
-
-
-# --- Função de Busca de Dados Principal Atualizada (COM CACHE - API-FIRST) ---
-def fetch_data_from_db(search_term=None):
-    """
-    Busca dados da API (para garantir o dado mais atual na inicialização/refresh). 
-    Se falhar, carrega do cache SQLite.
-    """
-    data = None
+        if result: return str(result[0]).replace(',', '.')
+    except Exception: pass
     
-    # 1. TENTATIVA DE BUSCA DA API (API-FIRST para tela inicial/refresh)
-    try:                
-        base_url = "http://168.190.90.2:5000//consulta/tinturariaDados"
-        response = requests.get(base_url, timeout=10)
-        
+    try:
+        base_url = "http://168.190.90.2:5000//consulta/gramaturaByArtigo"
+        params = {"artigo_nome": artigo_nome_completo}
+        response = requests.get(base_url, params=params, timeout=2)
         if response.status_code == 200:
             data = response.json()
-            print("✅ Sucesso: Dados principais obtidos da API.")
-            # Salva o dado mais atual imediatamente no cache.
-            _save_ordens_data(data) 
-        else:
-            print(f"❌ Erro HTTP {response.status_code}: {response.text}. Tentando cache...")
+            if isinstance(data, dict):
+                gramatura = str(data.get("Gramatura", "0.00")).replace(',', '.')
+                conn = sqlite3.connect(DATABASE_NAME)
+                cursor = conn.cursor()
+                cursor.execute("REPLACE INTO gramaturas (ArtigoCompleto, Gramatura, CdMae) VALUES (?, ?, ?)", 
+                               (artigo_nome_completo, gramatura, data.get("CdMae")))
+                conn.commit()
+                conn.close()
+                return gramatura
+    except Exception: pass
+    return "0.00"
 
-    except requests.exceptions.RequestException as e:
-        print(f"❌ Erro de conexão com a API: {e}. Tentando cache...")
-    except Exception as e:
-        print(f"❌ Erro inesperado ao tentar API: {e}. Tentando cache...")
+def fetch_data_from_db(search_term=None, peso=None):
+    data = None
+    try:
+        params = {}
+        if peso is not None: params['peso'] = peso
+        response = requests.get("http://168.190.90.2:5000//consulta/tinturariaDados", params=params, timeout=3)
+        if response.status_code == 200:
+            data = response.json()
+            _save_ordens_data(data)
+    except Exception: pass
 
-
-    # 2. BUSCA DO CACHE SQLite SE A API FALHAR OU RETORNAR DADOS VAZIOS/INVÁLIDOS
-    if data is None or not isinstance(data, list) or not data:
-        print("⏳ Carregando dados do cache SQLite...")
+    if not data:
         try:
             conn = sqlite3.connect(DATABASE_NAME)
-            # Seleciona TODAS as colunas na mesma ordem do endpoint da API
-            df_cache = pd.read_sql_query(
-                """SELECT NrOrdem, Qtd, SKU, DtPedido, Cliente, Maquina, PedidoEspecial, MetrosEstimados, Caixa 
-                FROM ordens ORDER BY NrOrdem DESC""", 
-                conn
-            )
+            df_cache = pd.read_sql_query("SELECT NrOrdem, Qtd, SKU, DtPedido, Cliente, Maquina, PedidoEspecial, MetrosEstimados, Caixa, Peso FROM ordens ORDER BY NrOrdem DESC", conn)
             conn.close()
-            
-            # Converte o DataFrame do cache para uma lista de dicionários no formato da API
             data = df_cache.to_dict('records')
-            if not data:
-                print("⚠️ Cache SQLite de ordens vazio. Retornando None.")
-                return None
-            else:
-                print(f"✅ Sucesso: {len(data)} registros carregados do cache SQLite.")
-        except Exception as e:
-            print(f"❌ Erro ao ler dados do cache SQLite: {e}")
-            return None
+        except Exception: return None
 
-    # 3. PROCESSAMENTO E FILTRAGEM (O restante do seu código original)
     try:
         df = pd.DataFrame(data)
-
-        # Normaliza nomes de colunas
-        rename_map = {
-            "NrOrdem": "Ordem",
-            "Qtd": "Quantity",
-            "SKU": "ArtigoCompleto",
-            "DtPedido": "DtOrdem",
-            "Cliente": "Cliente",
-            "Maquina": "Maquina",
-            "PedidoEspecial": "PedidoEspecial",
-            "MetrosEstimados": "Gramatura", 
-            "Caixa": "Caixa" 
-        }
-
+        rename_map = {"NrOrdem": "Ordem", "Qtd": "Quantity", "SKU": "ArtigoCompleto", "DtPedido": "DtOrdem", 
+                      "Cliente": "Cliente", "Maquina": "Maquina", "PedidoEspecial": "PedidoEspecial", 
+                      "MetrosEstimados": "Gramatura", "Caixa": "Caixa", "Peso": "Peso"}
         df.rename(columns=rename_map, inplace=True)
-
-        # NOVO: Converte a coluna 'Cliente' para letras maiúsculas
-        if "Cliente" in df.columns:
-            df['Cliente'] = df['Cliente'].str.upper()
-
-        if "ArtigoCompleto" in df.columns:
-            df['ArtigoCompleto'] = df['ArtigoCompleto'].astype(str).str.upper()
         
-        # Divide ArtigoCompleto em Artigo e Cor
         if "ArtigoCompleto" in df.columns:
-            df[['Artigo', 'Cor']] = df['ArtigoCompleto'].apply(
-                lambda x: pd.Series(dividir_artigo_cor(x))
-            )
+            df[['Artigo', 'Cor']] = df['ArtigoCompleto'].apply(lambda x: pd.Series(dividir_artigo_cor(str(x).upper())))
         else:
             df['Artigo'] = ""
             df['Cor'] = ""
-
-        if "Artigo" in df.columns:
-            df['Artigo'] = df['Artigo'].astype(str).str.upper()
-        if "Cor" in df.columns:
-            df['Cor'] = df['Cor'].astype(str).str.upper()
-
-        # ====================================================================
-        # Formatação do Volume Programado (Quantity) para o display
+        
         if "Quantity" in df.columns:
-            # 1. Converte a coluna para tipo numérico, forçando erro para NaN
-            df['Quantity_Raw'] = pd.to_numeric(df['Quantity'], errors='coerce') 
-            
-            def formatar_volume_display(valor):
-                if pd.isna(valor):
-                    return "0,00" # Valor padrão formatado
-                # Se for um valor inteiro (ex: 8000.0), formata com separador de milhar
-                if valor == int(valor):
-                    # Formata como inteiro com ponto para milhar (ex: 8.000)
-                    # Usa o truque de substituição para garantir o formato BR
-                    return f"{int(valor):,.0f}".replace(",", "_TEMP_").replace(".", ",").replace("_TEMP_", ".")
-                else:
-                    # Formata como decimal (ex: 8000.50) com duas casas decimais
-                    # Garante que o separador decimal seja a vírgula e milhar seja o ponto
-                    return f"{valor:,.2f}".replace(",", "_TEMP_").replace(".", ",").replace("_TEMP_", ".")
-
-            # 2. Cria a nova coluna formatada para a Treeview
-            df['Quantity_Display'] = df['Quantity_Raw'].apply(formatar_volume_display)
-            
-            # 3. Mantém a coluna original 'Quantity' com o valor numérico bruto (com ponto)
-            # Garante que o valor bruto seja uma string com 4 casas decimais para o DB/JSON
+            df['Quantity_Raw'] = pd.to_numeric(df['Quantity'], errors='coerce')
+            df['Quantity_Display'] = df['Quantity_Raw'].apply(
+                lambda x: f"{int(x):,}".replace(",", ".") if pd.notna(x) and x == int(x) else f"{x:,.0f}".replace(",", ".") if pd.notna(x) else "0"
+            )
             df['Quantity'] = df['Quantity_Raw'].apply(lambda x: f"{x:.4f}" if pd.notna(x) else "0.0000")
-            
         else:
-            df['Quantity_Display'] = "0,00"
-        # ====================================================================
+            df['Quantity_Display'] = "0"
 
-        # Garante todas as colunas na ordem correta
-        expected_cols = ["Ordem", "Quantity_Display", "Artigo", "Cor", "DtOrdem", "Cliente", "Maquina", "PedidoEspecial", "Gramatura", "Caixa", "Quantity"]
-        for col in expected_cols:
-            if col not in df.columns:
-                df[col] = ""
+        cols = ["Ordem", "Quantity_Display", "Artigo", "Cor", "DtOrdem", "Cliente", "Maquina", "PedidoEspecial", "Gramatura", "Caixa", "Peso", "Quantity"]
+        for col in cols:
+            if col not in df.columns: df[col] = ""
+        df = df[cols]
 
-        df = df[expected_cols]
-
-        # Formata datas
         if "DtOrdem" in df.columns:
             df["DtOrdem"] = pd.to_datetime(df["DtOrdem"], errors="coerce", dayfirst=True).dt.strftime("%d/%m/%Y")
-
-        # 4. APLICA O FILTRO DE PESQUISA (se houver, para chamadas diretas)
+        
         if search_term:
-            search_value = str(search_term)
-            if 'Ordem' in df.columns:
-                df['Ordem'] = df['Ordem'].astype(str)
-                df = df[
-                    df['Ordem'].str.contains(search_value, case=False, na=False)
-                ]
-            
+            df = df[df['Ordem'].astype(str).str.contains(str(search_term), case=False, na=False)]
+        
         return df
-
-    except Exception as e:
-        print(f"❌ Erro ao processar ou buscar dados (API/Cache): {e}")
-        return None
-
-
-def split_text(text, max_width, hdc, font=None):
-    words = text.split(' ')
-    lines = []
-    current_line = ""
-
-    for word in words:
-        test_line = current_line + (" " if current_line else "") + word
-        size = hdc.GetTextExtent(test_line)
-        if size[0] <= max_width:
-            current_line = test_line
-        else:
-            if current_line:
-                lines.append(current_line)
-            current_line = word
-    if current_line:
-        lines.append(current_line)
-    return lines
-
-
-def populate_treeview(tree, dataframe):
-    # A Treeview exibirá as colunas visíveis, mas todas as colunas do DF (incluindo Gramatura, Caixa e Quantity_Raw)
-    for row in tree.get_children():
-        tree.delete(row)
-
-    if dataframe is not None:
-        for index, row in dataframe.iterrows():
-            # A Treeview usará todas as colunas do DF para o valor (inclusive Gramatura, Caixa e Quantity)
-            tree.insert("", "end", values=list(row)) 
-
-
-def mascara_data(event):
-    texto = event.widget.get()
-    texto = re.sub(r'\D', '', texto)
-
-    if len(texto) > 2:
-        texto = f"{texto[:2]}/{texto[2:]}"
-    if len(texto) > 5:
-        texto = f"{texto[:5]}/{texto[5:]}"
-
-    texto = texto[:10]
-
-    if len(texto) == 10:
-        try:
-            datetime.strptime(texto, '%d/%m/%Y')
-        except ValueError:
-            texto = texto[:6]
-
-    event.widget.delete(0, tk.END)
-    event.widget.insert(0, texto)
-
-def apply_button_style(button):
-    button.configure(
-        fg_color="#A31D1D",
-        text_color="white",
-        hover_color="#D3D3D3",
-        font=("Arial", 12, "bold"),
-        width=150,
-    )
-
-def on_enter(event, button):
-    button.configure(
-        fg_color="#D3D3D3",
-        text_color="black"
-    )
-
-def on_leave(event, button):
-    button.configure(
-        fg_color="#A31D1D",
-        text_color="white"
-    )
+    except Exception: return None
 
 def get_turno():
-    brasilia_time = datetime.now(pytz.timezone("America/Sao_Paulo"))
-    hour = brasilia_time.hour
+    hour = datetime.now(pytz.timezone("America/Sao_Paulo")).hour
+    if 6 <= hour < 14: return "A"
+    elif 14 <= hour < 22: return "B"
+    else: return "C"
 
-    if 6 <= hour < 14:
-        return "A"
-    elif 14 <= hour < 22:
-        return "B"
-    else:
-        return "C"
-
-#  Busca nome do Operador (CACHE-FIRST) >>>
 def fetch_operator_name(matricula):
-    """
-    Busca o nome do operador no cache SQLite. 
-    Se não for encontrado, retorna 'Operador não encontrado'.
-    """
-    matricula_str = str(matricula).strip()
-    
-    # 1. BUSCA DO CACHE SQLite (Prioridade)
     try:
         conn = sqlite3.connect(DATABASE_NAME)
         cursor = conn.cursor()
-        cursor.execute("SELECT Operador FROM operadores WHERE Matricula = ?", (matricula_str,))
+        cursor.execute("SELECT Operador FROM operadores WHERE Matricula = ?", (str(matricula).strip(),))
         result = cursor.fetchone()
         conn.close()
-        
-        if result:
-            print(f"✅ Operador '{result[0]} (via cache)' carregado para matrícula {matricula_str}.")
-            return result[0]
-        
-        # 2. SE NÃO ESTIVER NO CACHE
-        print(f"⚠️ Matrícula {matricula_str} não encontrada no cache de operadores.")
-        
-    except Exception as e:
-        print(f"❌ Erro ao ler cache de operador: {e}")
-
-    return "Operador não encontrado" # Retorno final se não encontrar no cache ou erro.
-    
-
-def update_operator_name(event, entry):
-    matricula = entry.get()
-    nome = fetch_operator_name(matricula)
-
-    if nome and nome not in ["Erro ao buscar operador", "Operador não encontrado", "Matrícula inválida ou não numérica"]:
-        entry.delete(0, "end")
-        entry.insert(0, nome)
-    elif nome in ["Matrícula inválida ou não numérica", "Operador não encontrado"]:
-        entry.delete(0, "end")
-        entry.insert(0, nome)
-        entry.focus_set()
-        entry.selection_range(0, tk.END)
+        if result: return result[0]
+    except Exception: pass
+    return "Operador não encontrado"
 
 def remover_acentos(texto):
-    if texto is None:
-        return ""
-    return unicodedata.normalize('NFKD', texto).encode('ASCII', 'ignore').decode('ASCII')
+    if texto is None: return ""
+    return unicodedata.normalize('NFKD', str(texto)).encode('ASCII', 'ignore').decode('ASCII')
 
-def center_window(window, width, height):
-    screen_width = window.winfo_screenwidth()
-    screen_height = window.winfo_screenheight()
-    position_top = int(screen_height / 2 - height / 2)
-    position_right = int(screen_width / 2 - width / 2)
-    window.geometry(f"{width}x{height}+{position_right}+{position_top}")
+def extract_float_from_text(text):
+    if isinstance(text, (int, float)):
+        return float(text)
+    str_val = str(text).strip()
+    match = re.search(r'(\d+[.,]?\d*)', str_val)
+    if match:
+        clean_val = match.group(1).replace(',', '.')
+        try:
+            return float(clean_val)
+        except ValueError:
+            return 0.0
+    return 0.0
 
-# Formatação de Entradas Decimais (Peso e Gramatura) - AGORA USAPONTO
-def formatar_decimal_input(event, entrada):
-    """Formata a entrada para um número decimal, permitindo ponto/vírgula, usando PONTO para display."""
-    texto = entrada.get()
-    
-    # 1. Normalizar para ponto (para validação interna)
-    texto = texto.replace(",", ".")
-    
-    # 2. Remover caracteres não numéricos exceto o primeiro ponto
-    limpo = ""
-    ponto_encontrado = False
-    for char in texto:
-        if char.isdigit():
-            limpo += char
-        elif char == "." and not ponto_encontrado:
-            limpo += char
-            ponto_encontrado = True
-    texto_limpo_ponto = limpo
-            
-    # 3. Limitar a 3 casas decimais (Ajustado de 2 para 3)
-    if "." in texto_limpo_ponto:
-        partes = texto_limpo_ponto.split(".")
-        
-        # Garante que, se houver mais de um ponto (o que não deve acontecer após o filtro, mas por segurança)
-        if len(partes) > 2:
-            texto_limpo_ponto = partes[0] + "." + "".join(partes[1:])
-        
-        # Limita a parte decimal a 3 dígitos
-        if len(partes) > 1 and len(partes[1]) > 3:
-            texto_limpo_ponto = partes[0] + "." + partes[1][:3] 
-        
-    # 4. Atualizar a entrada (mantém o PONTO no display)
-    entrada.delete(0, tk.END)
-    entrada.insert(0, texto_limpo_ponto)
-
-# Formatação de Saída do Peso (X.XXX) - AGORA USA PONTO
-def formatar_peso_output(event, entrada):
-    """Formata o valor do Peso (KG) para o padrão X.XXX ao perder o foco."""
-    texto = entrada.get()
-    
-    try:
-        # 1. Substituir vírgula por ponto e converter para float
-        valor_float = float(str(texto).replace(",", "."))
-        
-        # 2. Formatar para 3 casas decimais com ponto (o que transforma 8.2 em 8.200)
-        texto_formatado_ponto = "{:.3f}".format(valor_float)
-        
-        # 3. Substituir o ponto por vírgula para a saída na interface (REMOVIDO: USAR PONTO)
-        texto_final = texto_formatado_ponto
-        
-    except ValueError:
-        # Se a conversão falhar (vazio ou texto inválido), define como "0.000"
-        texto_final = "0.000"
-        
-    # 4. Atualizar a entrada
-    entrada.delete(0, tk.END)
-    entrada.insert(0, texto_final)
-    
-# Formatação de Inteiro para Quantidade de Cópias
-def formatar_inteiro(event, entrada):
-    texto = entrada.get()
-    texto = re.sub(r'\D', '', texto) # Remove caracteres não numéricos
-
-    if not texto:
-        # Permite ficar vazio temporariamente, mas será validado antes de imprimir
-        return
-    
-    if texto.startswith('0') and len(texto) > 1:
-        texto = texto.lstrip('0')
-    
-    if len(texto) > 2: # Limita a 2 dígitos (máx. 99 cópias)
-        texto = texto[:2]
-        
-    entrada.delete(0, tk.END)
-    entrada.insert(0, texto)
-
-# LÓGICA DE CÁLCULO DE METROS ROBUSTA - AGORA USA PONTO NO RETORNO
 def calcular_metros(peso_str, gramatura_valor):
-    """Calcula os metros estimados (Peso * 1000) / Gramatura. Retorna com PONTO."""
-    # 1. Obter Peso
     try:
-        # Tenta obter o peso, convertendo ',' para '.' e garantindo que é string
-        peso = float(str(peso_str).replace(",", "."))
-    except (ValueError, TypeError):
-        peso = 0.0
+        peso_clean = extract_float_from_text(peso_str)
+        gramatura_clean = extract_float_from_text(gramatura_valor)
+        if peso_clean > 0 and gramatura_clean > 0:
+            metros = int((peso_clean * 1000) / gramatura_clean)
+            return f"{metros:,}".replace(",", ".")
+    except Exception as e:
+        print(f"Erro calculo metros: {e}")
+    return "0"
 
-    # 2. Obter Gramatura
-    try:
-        # Tenta converter a gramatura. Se falhar (vazio, texto), usa 0.0.
-        gramatura_val = float(str(gramatura_valor).replace(",", "."))
-    except (ValueError, TypeError):
-        gramatura_val = 0.0 # Se gramatura inválida/vazia, usa 0.0
-
-    # 3. Realizar Cálculo
-    if peso > 0 and gramatura_val > 0:
+class CaixaWorker(QThread):
+    result_ready = Signal(str)
+    def __init__(self, ordem, peso):
+        super().__init__()
+        self.ordem = ordem
+        self.peso = peso
+    def run(self):
+        caixa = '0'
         try:
-            metros = (peso * 1000) / gramatura_val
-            return f"{metros:.2f}" # Retorna com PONTO para a interface (2 casas)
-        except ZeroDivisionError:
-            # Não deve ocorrer, mas é uma segurança
-            return "0.00" 
-    else:
-        # Se o peso é 0, ou se a gramatura é 0/inválida (com peso > 0)
-        return "0.00" 
+            url = "http://168.190.90.2:5000//consulta/tinturariaDados"
+            params = {'ordem': self.ordem, 'peso': self.peso.replace(',', '.')}
+            resp = requests.get(url, params=params, timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data and len(data) > 0:
+                    caixa = str(data[0].get('Caixa', '0')).strip()
+        except: pass 
+        self.result_ready.emit(caixa)
 
-# NOVO: LÓGICA DE CÁLCULO DE DISTRIBUIÇÃO ROBUSTA
-def calcular_distribuicao(metros_str, caixa_str):
-    # 1. Obter Metros (espera PONTO como separador)
-    try:
-        metros = float(str(metros_str).replace(",", "."))
-    except (ValueError, TypeError):
-        metros = 0.0
-
-    # 2. Obter Caixa (espera um inteiro)
-    try:
-        caixa = int(str(caixa_str).strip())
-    except (ValueError, TypeError):
-        caixa = 0 
-
-    # 3. Realizar Cálculo
-    if metros > 0 and caixa > 0:
-        try:
-            distribuicao = metros / caixa
-            return f"{distribuicao:.2f}"
-        except ZeroDivisionError:
-            return "0.00"
-    else:
-        return "0.00" 
-
-# --- Função auxiliar de formatação para o formulário (Volume Prog) ---
-def formatar_volume_para_exibicao(valor_bruto):
-    """Formata o valor bruto (com ponto) para exibição em formato BR (vírgula)."""
-    try:
-        # 1. Normalizar para ponto e converter para float
-        valor_bruto = str(valor_bruto).replace(",", ".")
-        valor = float(valor_bruto)
+# --- JANELA DE DETALHES MELHORADA ---
+class OrderDetailsDialog(QDialog):
+    def __init__(self, parent=None, order_data=None, autocomplete_data=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ficha de Artigo")
+        if not order_data.get("Ordem"):
+             self.setWindowTitle("Adicionar Ordem") 
         
-        # 2. Formatar para exibição
-        if valor == int(valor):
-            # Formata como inteiro (ex: 8.000)
-            return f"{int(valor):,.0f}".replace(",", "_TEMP_").replace(".", ",").replace("_TEMP_", ".")
+        self.resize(800, 700) 
+        self.data = order_data or {}
+        self.autocomplete_data = autocomplete_data or []
+        
+        self.gramatura_val = str(self.data.get("Gramatura", "0.00"))
+        if "Gramatura" in self.gramatura_val:
+             self.gramatura_val = str(extract_float_from_text(self.gramatura_val))
+
+        val_float = extract_float_from_text(self.gramatura_val)
+        if val_float == 0.0 and self.data.get("Artigo"):
+             artigo_completo = f"{self.data.get('Artigo', '')} {self.data.get('Cor', '')}".strip()
+             recup = fetch_gramatura_by_artigo(artigo_completo)
+             if recup != "0.00":
+                 self.gramatura_val = recup
+        
+        self.is_new = not self.data.get("Ordem")
+        self.caixa_worker = None
+        
+        self.mandatory_user_fields = [
+            "MTF", "Tambores", "Operador", "Nº Cortes", 
+            "Largura Acab", "Elasticidade Acab", PESO_LABEL
+        ]
+        
+        self.setup_ui()
+        self.setup_connections()
+        self.initial_calculations()
+        self.update_print_button_state() 
+
+    def setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setSpacing(12)
+        main_layout.setContentsMargins(20, 20, 20, 20)
+        
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        
+        content_widget = QWidget()
+        content_layout = QVBoxLayout(content_widget)
+        content_layout.setSpacing(12)
+        
+        self.inputs = {}
+
+        grp_produto = QGroupBox("Dados do Produto")
+        layout_prod = QFormLayout(grp_produto)
+        layout_prod.setLabelAlignment(Qt.AlignRight)
+        layout_prod.setContentsMargins(15, 20, 15, 15)
+        layout_prod.setVerticalSpacing(10)
+
+        self.inputs["Ordem"] = QLineEdit(self.data.get("Ordem", ""))
+        if not self.is_new: self.inputs["Ordem"].setReadOnly(True)
+        self.inputs["Ordem"].setPlaceholderText("Ex: 123456")
+        
+        self.inputs["Artigo"] = QLineEdit(self.data.get("Artigo", ""))
+        self.inputs["Artigo"].setPlaceholderText("Digite para buscar...")
+        if not self.is_new: self.inputs["Artigo"].setReadOnly(True)
         else:
-            # Formata como decimal (ex: 8.000,00)
-            return f"{valor:,.2f}".replace(",", "_TEMP_").replace(".", ",").replace("_TEMP_", ".")
-    except (ValueError, TypeError):
-        return str(valor_bruto) # Retorna como está se não puder converter
-# ------------------------------------------------------------------------------------
+            completer = QCompleter([f"{a} ({c})" for a, c in self.autocomplete_data], self)
+            completer.setFilterMode(Qt.MatchContains)
+            completer.setCaseSensitivity(Qt.CaseInsensitive)
+            self.inputs["Artigo"].setCompleter(completer)
+            completer.activated.connect(self.on_autocomplete_selected) 
 
-# ====================================================================
-# FUNÇÃO OPEN_ORDER_DETAILS AJUSTADA PARA AUTOCOMPLETE E GRAMATURA E CAIXA
-# ====================================================================
-def open_order_details(order_number=None, artigo=None,  cor=None, machine=None, client=None, order_date=None, quantity=None, pedido_especial=None, gramatura=None, caixa=None, autocomplete_data=None):
-    
-    # Lista de dados de Artigo e Cor (Artigo, Cor) para o autocomplete
-    if autocomplete_data is None:
-        autocomplete_data = []
+        self.inputs["Cor"] = QLineEdit(self.data.get("Cor", ""))
+        self.inputs["Cor"].setReadOnly(True)
 
-    form_window = Toplevel()
-    form_window.title("Ficha do Artigo")
-    
-    # Determina se é uma nova ordem (order_number vazio)
-    is_new_order = not order_number
-    
-    # Título ajustado para Nova Ordem
-    if is_new_order: 
-        form_window.title("Adicionar Nova Ordem")
+        self.inputs["Cliente"] = QLineEdit(self.data.get("Cliente", ""))
+        if not self.is_new: self.inputs["Cliente"].setReadOnly(True)
 
-    window_width = 350
-    window_height = 630 # Ajustado a altura
-
-    form_window.resizable(False, False)
-
-    center_window(form_window, window_width, window_height)
-
-    # Armazena o valor da Gramatura em uma lista mutável 
-    # AJUSTADO: Normaliza o valor inicial da gramatura para PONTO para o estado interno
-    initial_gramatura_value = gramatura.replace(',', '.') if gramatura else "0.00"
-    gramatura_state = [initial_gramatura_value]
-    
-    # NOVO: Estado para gerenciar o debounce do autocomplete (ID da função agendada)
-    after_id_state = [None] 
-
-
-    # NOVO: Inclusão dos campos Gramatura, Caixa e Distribuição na tabela_infos
-    tabela_infos = [
-        #["Pedido Especial", "PedidoEspecial"],
-        ["Ordem", "Ordem"],
-        ["Artigo", "Artigo"],
-        ["Cor", "Cor"],
-        ["Volume Prog", "Quantity"],
-        ["Data Tingimento", "data_tingimento"],
-        ["Elasticidade Acab", "elasticidade_acab"],
-        ["Largura Acab", "largura_acab"],
-        ["Cliente", "Cliente"],
-        ["MTF", "mtf"],
-        ["Nº Cortes", "num_cortes"],
-        ["Operador", "operador"],
-        ["Turno", "turno"],
-        ["Tambores", "num_tambores"],
-        ["Caixa", "Caixa"], # << ADICIONADO
-        ["Peso (KG)", "peso"],
-        ["Metros", "metros"],
-        ["Observações", "obs"]
-    ]
-
-    entries = {}
-    order_details = {}
-
-    # Campos que SÃO SEMPRE readonly (bloqueados na nova ordem e na existente):
-    readonly_always = ["Volume Prog", "Turno", "Metros"]
-    
-    # Campos que SÃO readonly SE for uma ordem existente (double-click):
-    readonly_if_existing = [ 
-        "Ordem", "Artigo", "Cor", "Cliente", "Volume Prog" 
-    ]
-    
-    # Campos que devem ser readonly em qualquer situação (Gramatura, Cor, Caixa)
-    readonly_fixed = ["Cor", "Gramatura (g/m²)", "Caixa", "Distribuição"] # <<< MODIFICADO: Distribuição é readonly
-    
-    # Variável que será a Listbox (precisa ser acessível pelas funções internas)
-    autocomplete_listbox = None
-
-    # <<< FUNÇÃO PARA ATUALIZAR O CAMPO DISTRIBUIÇÃO >>>
-    def atualizar_distribuicao(event=None):
-        """Função chamada para atualizar o campo Distribuição."""
-        if "Metros" not in entries or "Distribuição" not in entries or "Caixa" not in entries:
-            return
-            
-        # Metros está com PONTO no seu valor de Entry (calculado por calcular_metros)
-        metros_str = entries["Metros"].get()
-        # Caixa está com o valor digitado (inteiro)
-        caixa_str = entries["Caixa"].get() 
-
-        distribuicao_calculada = calcular_distribuicao(metros_str, caixa_str)
-
-        entries["Distribuição"].config(state="normal")
-        entries["Distribuição"].delete(0, tk.END)
-        entries["Distribuição"].insert(0, distribuicao_calculada)
-        entries["Distribuição"].config(state="readonly")
-
-
-    # <<< FUNÇÃO PARA ATUALIZAR O CAMPO METROS (usando a função externa robusta) >>>
-    def atualizar_metros(event=None):
-        """Função chamada no KeyRelease do Peso para atualizar Metros E Distribuição.""" # <<< ALTERADO O DOCSTRING
+        self.inputs["Volume Prog"] = QLineEdit(str(self.data.get("Quantity", "0")))
+        self.inputs["Volume Prog"].setReadOnly(True)
         
-        # Verifica se os campos necessários estão presentes no dicionário entries
-        if "Metros" not in entries or PESO_LABEL not in entries:
-            return
-            
-        peso_str = entries[PESO_LABEL].get()
+        layout_prod.addRow("Nº Ordem:", self.inputs["Ordem"])
+        layout_prod.addRow("Artigo:", self.inputs["Artigo"])
+        layout_prod.addRow("Cor:", self.inputs["Cor"])
+        layout_prod.addRow("Cliente:", self.inputs["Cliente"])
+        layout_prod.addRow("Volume:", self.inputs["Volume Prog"])
+        content_layout.addWidget(grp_produto)
+
+        grp_prod = QGroupBox("Produção")
+        grid_prod = QGridLayout(grp_prod)
+        grid_prod.setContentsMargins(15, 20, 15, 15)
+        grid_prod.setVerticalSpacing(10)
+        grid_prod.setHorizontalSpacing(10)
+
+        self.inputs["MTF"] = QLineEdit(self.data.get("Maquina", "")) 
+        self.inputs["MTF"].setPlaceholderText("Ex: MTF-01")
         
-        # CHAVE: Usa o valor de Gramatura armazenado no estado mutável
-        gramatura_entry_str = gramatura_state[0]
-
-        # Chama a função robusta para calcular metros 
-        metros_calculado = calcular_metros(peso_str, gramatura_entry_str) # Retorna PONTO
-
-        # O campo 'Metros' precisa ser temporariamente habilitado para ter seu valor atualizado.
-        entries["Metros"].config(state="normal")
-        entries["Metros"].delete(0, tk.END)
-        entries["Metros"].insert(0, metros_calculado)
-        entries["Metros"].config(state="readonly")
+        self.inputs["Tambores"] = QLineEdit()
+        self.inputs["Tambores"].setPlaceholderText("Ex: 12")
         
-        #  Atualiza a Distribuição após Metros ser atualizado >>>
-        atualizar_distribuicao()
-
-
-    # ====================================================================
-    # LÓGICA DE AUTOCOMPLETE (Artigo) - CORRIGIDA COM DEBOUNCE
-    # ====================================================================
-    
-    def on_key_release_artigo(event):
-        """Filtra as sugestões conforme a digitação no campo Artigo, com debounce."""
-        nonlocal autocomplete_listbox, after_id_state
-
-        if not is_new_order or autocomplete_listbox is None:
-            return
-            
-        # Não faz nada se for setas ou teclas de controle (exceto Backspace)
-        if event.keysym in ('Up', 'Down', 'Return', 'Left', 'Right', 'Tab', 'Shift_L', 'Shift_R'):
-            return
-
-        # 1. Cancela a chamada anterior
-        if after_id_state[0]:
-            form_window.after_cancel(after_id_state[0])
-
-        # 2. Agenda a nova função de filtragem
-        # Definir a função de fato que faz o filtro e a atualização da UI
-        def run_filter():
-            text = entries["Artigo"].get().strip().upper()
-            
-            autocomplete_listbox.delete(0, tk.END)
-            
-            if not text:
-                autocomplete_listbox.pack_forget() 
-                return
-                
-            sugestoes_filtradas = []
-            # Itera sobre (Artigo_Base, Cor)
-            for artigo_base, cor in autocomplete_data:
-                texto_exibido = f"{artigo_base} {cor}".strip()
-                # Filtra onde o Artigo Base contém o texto
-                artigo_base_upper = str(artigo_base).strip().upper() 
-                if text in artigo_base_upper:
-                    # Adiciona o valor que será exibido na listbox: "ARTIGO BASE (COR)"
-                    sugestao_display = f"{artigo_base.strip()} ({cor.strip()})" 
-                    sugestoes_filtradas.append(sugestao_display)
-
-            if sugestoes_filtradas:
-                for item in sugestoes_filtradas[:1000]: # Limita a 100 sugestões (para evitar sobrecarga)
-                    autocomplete_listbox.insert(tk.END, item)
-                
-                autocomplete_listbox.pack(fill="x", expand=True)
-                
-            else:
-                autocomplete_listbox.pack_forget()
-
-        # Agenda a execução em 150ms
-        after_id_state[0] = form_window.after(150, run_filter)
-
-
-    def on_select_artigo(event):
-        """Preenche Artigo e Cor ao selecionar uma sugestão E busca a Gramatura."""
-        nonlocal autocomplete_listbox
-        nonlocal gramatura_state # <--- Acessa o estado mutável da gramatura
-        if autocomplete_listbox is None or not autocomplete_listbox.curselection():
-            return
-            
-        # O valor selecionado é "ARTIGO BASE (COR)"
-        selected_index = autocomplete_listbox.curselection()[0]
-        selected_value = autocomplete_listbox.get(selected_index)
+        self.inputs["Turno"] = QLineEdit(get_turno())
+        self.inputs["Turno"].setReadOnly(True)
+        self.inputs["Turno"].setFixedWidth(60)
         
-        # Extrai Artigo e Cor da string (ex: "NYLON 16 MM CRU (CRU)")
-        match = re.search(r'(.+)\s+\((.+)\)', selected_value)
+        self.inputs["Data Tingimento"] = QLineEdit(data_formatada)
+        self.inputs["Data Tingimento"].setFixedWidth(110)
+
+        self.inputs["Operador"] = QLineEdit() 
+        self.inputs["Operador"].setFixedWidth(70)
+        self.inputs["Operador"].setPlaceholderText("Mat.")
+        
+        self.inputs["Nome Operador"] = QLineEdit()
+        self.inputs["Nome Operador"].setReadOnly(True)
+        self.inputs["Nome Operador"].setPlaceholderText("Nome do Operador")
+
+        self.inputs["Elasticidade Acab"] = QLineEdit()
+        self.inputs["Elasticidade Acab"].setPlaceholderText("Ex: 10%")
+        
+        self.inputs["Largura Acab"] = QLineEdit()
+        self.inputs["Largura Acab"].setPlaceholderText("Ex: 1.50m")
+        
+        self.inputs["Nº Cortes"] = QLineEdit()
+        self.inputs["Nº Cortes"].setPlaceholderText("Ex: 2")
+
+        grid_prod.addWidget(QLabel("MTF:"), 0, 0)
+        grid_prod.addWidget(self.inputs["MTF"], 0, 1)
+        grid_prod.addWidget(QLabel("Tambores:"), 0, 2)
+        grid_prod.addWidget(self.inputs["Tambores"], 0, 3)
+
+        grid_prod.addWidget(QLabel("Turno:"), 1, 0)
+        grid_prod.addWidget(self.inputs["Turno"], 1, 1)
+        grid_prod.addWidget(QLabel("Data:"), 1, 2)
+        grid_prod.addWidget(self.inputs["Data Tingimento"], 1, 3)
+
+        box_op = QHBoxLayout()
+        box_op.setContentsMargins(0,0,0,0)
+        box_op.setSpacing(8)
+        box_op.addWidget(self.inputs["Operador"])
+        box_op.addWidget(self.inputs["Nome Operador"])
+        grid_prod.addWidget(QLabel("Operador:"), 2, 0)
+        grid_prod.addLayout(box_op, 2, 1, 1, 3)
+
+        grid_prod.addWidget(QLabel("Nº Cortes:"), 3, 0)
+        grid_prod.addWidget(self.inputs["Nº Cortes"], 3, 1)
+        grid_prod.addWidget(QLabel("Largura:"), 3, 2)
+        grid_prod.addWidget(self.inputs["Largura Acab"], 3, 3)
+        
+        grid_prod.addWidget(QLabel("Elasticidade:"), 4, 0)
+        grid_prod.addWidget(self.inputs["Elasticidade Acab"], 4, 1)
+        content_layout.addWidget(grp_prod)
+
+        grp_medidas = QGroupBox("Cálculos e Medidas")
+        layout_calc = QGridLayout(grp_medidas)
+        layout_calc.setContentsMargins(15, 20, 15, 15)
+        layout_calc.setVerticalSpacing(12)
+        layout_calc.setHorizontalSpacing(10)
+
+        initial_caixa_value = str(self.data.get("Caixa", "")).strip()
+        if not initial_caixa_value or initial_caixa_value == '0':
+            initial_caixa_value = "Sem Padrão de Caixa"
+            
+        self.inputs["Caixa"] = QLineEdit(initial_caixa_value)
+        self.inputs["Caixa"].setReadOnly(True)
+
+        self.inputs[PESO_LABEL] = QLineEdit(self.data.get("Peso", "") if not self.is_new else "0.000")
+        self.inputs[PESO_LABEL].setStyleSheet("""
+            font-weight: bold; 
+            font-size: 18px; 
+            color: #A31D1D; 
+            border: 2px solid #A31D1D;
+            background-color: #FEF2F2;
+        """)
+        self.inputs[PESO_LABEL].setAlignment(Qt.AlignCenter)
+        self.inputs[PESO_LABEL].setPlaceholderText("Ex: 150.500")
+
+        self.inputs["Metros"] = QLineEdit()
+        self.inputs["Metros"].setReadOnly(True)
+        self.inputs["Metros"].setStyleSheet("font-weight: bold; font-size: 16px; background-color: #F3F4F6; color: #1F2937;")
+        self.inputs["Metros"].setPlaceholderText("Calculado...")
+        
+        self.inputs["Observações"] = QLineEdit()
+        self.inputs["Observações"].setPlaceholderText("Observações adicionais...")
+        
+        self.inputs["Quant. Cópias"] = QLineEdit("1")
+        self.inputs["Quant. Cópias"].setFixedWidth(60)
+
+        layout_calc.addWidget(QLabel("PESO (KG):"), 0, 0)
+        layout_calc.addWidget(self.inputs[PESO_LABEL], 0, 1)
+        layout_calc.addWidget(QLabel("Caixa:"), 0, 2)
+        layout_calc.addWidget(self.inputs["Caixa"], 0, 3)
+        layout_calc.addWidget(QLabel("Metros:"), 1, 0)
+        layout_calc.addWidget(self.inputs["Metros"], 1, 1)
+        layout_calc.addWidget(QLabel("Quant. Cópias:"), 1, 2)
+        layout_calc.addWidget(self.inputs["Quant. Cópias"], 1, 3)
+        layout_calc.addWidget(QLabel("Observações:"), 2, 0)
+        layout_calc.addWidget(self.inputs["Observações"], 2, 1, 1, 3)
+        content_layout.addWidget(grp_medidas)
+        
+        scroll.setWidget(content_widget)
+        main_layout.addWidget(scroll)
+
+        self.btn_print = QPushButton("IMPRIMIR FICHA")
+        self.btn_print.setCursor(Qt.PointingHandCursor)
+        self.btn_print.setMinimumHeight(50)
+        self.btn_print.clicked.connect(self.print_order_logic)
+        self.btn_print.setEnabled(False) 
+        main_layout.addWidget(self.btn_print)
+
+    def setup_connections(self):
+        self.inputs["Data Tingimento"].textEdited.connect(self.mask_date)
+        self.inputs["Operador"].editingFinished.connect(self.fetch_operator)
+        self.inputs["Operador"].textEdited.connect(self.update_print_button_state)
+        self.inputs[PESO_LABEL].textEdited.connect(self.format_decimal_input)
+        self.inputs[PESO_LABEL].textEdited.connect(self.update_calculations)
+        self.inputs[PESO_LABEL].textEdited.connect(self.update_print_button_state)
+        self.inputs[PESO_LABEL].editingFinished.connect(self.format_peso_output)
+        for key in self.mandatory_user_fields:
+            if key not in ["Operador", PESO_LABEL]: 
+                self.inputs[key].textEdited.connect(self.update_print_button_state)
+        if self.is_new:
+            self.inputs["Ordem"].textEdited.connect(self.update_print_button_state)
+        self.inputs["Observações"].textEdited.connect(lambda: None) 
+        self.inputs["Caixa"].textEdited.connect(self.update_print_button_state)
+
+    def is_all_mandatory_fields_filled(self):
+        required_data_fields = ["Ordem", "Artigo", "Cor", "Cliente", "Volume Prog", "Metros"]
+        for key in required_data_fields:
+            if not self.inputs.get(key): return False
+            val = self.inputs[key].text().strip()
+            if not val or val == "Sem Padrão de Caixa":
+                 return False
+            if key in ["Volume Prog", "Metros"]:
+                 val_numeric = val.replace('.', '').replace(',', '.')
+                 try:
+                    if float(val_numeric) <= 0: return False
+                 except: return False
+        for key in self.mandatory_user_fields:
+            if not self.inputs.get(key): return False
+            val = self.inputs[key].text().strip()
+            if not val: return False
+            if key == PESO_LABEL:
+                peso_val = val.replace(',', '.')
+                try:
+                    if float(peso_val) <= 0: return False
+                except: return False
+        return True
+
+    @Slot()
+    @Slot(str) 
+    def update_print_button_state(self):
+        is_filled = self.is_all_mandatory_fields_filled()
+        self.btn_print.setEnabled(is_filled)
+
+    def mask_date(self, text):
+        text = re.sub(r'\D', '', text)
+        if len(text) > 2: text = f"{text[:2]}/{text[2:]}"
+        if len(text) > 5: text = f"{text[:5]}/{text[5:]}"
+        self.inputs["Data Tingimento"].setText(text[:10])
+
+    def fetch_operator(self):
+        mat = self.inputs["Operador"].text().strip()
+        if mat:
+            nome = fetch_operator_name(mat)
+            self.inputs["Nome Operador"].setText(nome)
+            self.inputs["Operador"].setReadOnly(True)
+            self.inputs["Operador"].setStyleSheet("""
+                background-color: #E5E7EB; 
+                color: #374151;
+                border: 1px solid #D1D5DB;
+            """)
+
+    def on_autocomplete_selected(self, text):
+        match = re.search(r'(.+)\s+\((.+)\)\s*', text)
         if match:
-            artigo_sugerido = match.group(1).strip()
-            cor_sugerida = match.group(2).strip()
+            artigo = match.group(1).strip()
+            cor = match.group(2).strip()
         else:
-            # Se falhar, assume que é tudo Artigo e Cor é vazia
-            artigo_sugerido = selected_value
-            cor_sugerida = ""
-            
-        # 1. Preenche o campo Artigo
-        artigo_entry = entries["Artigo"]
-        artigo_entry.delete(0, tk.END)
-        artigo_entry.insert(0, artigo_sugerido)
-        
-        # 2. Preenche o campo Cor
-        cor_entry = entries["Cor"]
-        # O estado precisa ser temporariamente mudado para 'normal' para inserção.
-        cor_entry.config(state="normal") # <--- Habilita temporariamente
-        cor_entry.delete(0, tk.END)
-        cor_entry.insert(0, cor_sugerida)
-        cor_entry.config(state="readonly") # <--- Bloqueia novamente
-        
-        # 3. BUSCA A GRAMATURA CORRESPONDENTE NA API (COM CACHE)
-        if cor_sugerida:
-            artigo_completo_para_api = f"{artigo_sugerido} {cor_sugerida}"
-        else:
-            artigo_completo_para_api = artigo_sugerido
-        gramatura_api = fetch_gramatura_by_artigo(artigo_completo_para_api)
-        
-        # 4. ATUALIZA O ESTADO DA GRAMATURA (com ponto)
-        gramatura_state[0] = gramatura_api
-        
-        # 5. ATUALIZA O CAMPO METROS (que agora chama atualizar_distribuicao)
-        atualizar_metros() 
-        
-        # Esconde a listbox
-        autocomplete_listbox.pack_forget()
-        cor_entry.focus_set()
+            artigo = text
+            cor = ""
+        self.inputs["Artigo"].setText(artigo)
+        self.inputs["Cor"].setText(cor)
+        artigo_completo = f"{artigo} {cor}" if cor else artigo
+        self.gramatura_val = fetch_gramatura_by_artigo(artigo_completo)
+        self.update_calculations()
+        self.update_print_button_state()
 
-    # ====================================================================
+    def format_decimal_input(self, text):
+        limpo = "".join([c for c in text.replace(",", ".") if c.isdigit() or c == '.'])
+        parts = limpo.split('.')
+        if len(parts) > 2: limpo = parts[0] + '.' + "".join(parts[1:])
+        if '.' in limpo:
+            p = limpo.split('.')
+            if len(p[1]) > 3: limpo = f"{p[0]}.{p[1][:3]}"
+        if self.inputs[PESO_LABEL].text() != limpo:
+            self.inputs[PESO_LABEL].setText(limpo)
 
-    pedido_especial_valor = pedido_especial
-    row_index = 0
-    for label, value in tabela_infos:
-        
-        if label == "Pedido Especial":
-            continue
-
-        entry_value = ""
-
-        if label == "Volume Prog":
-            # Inicializa com "0.00" se for nova ordem, ou com o valor do banco normalizado para ponto
-            if is_new_order:
-                entry_value = "0.00"
-            else:
-                # Garante que o valor do banco use ponto se vier com vírgula, para o formatar_volume_para_exibicao
-                entry_value = (quantity or order_details.get('Quantity', '0.00')).replace(',', '.')
-                # NOVO: Formata o valor bruto para a exibição na entry
-                entry_value = formatar_volume_para_exibicao(entry_value) # <<< NOVO
-                
-        elif value == "Artigo":
-            entry_value = artigo
-        elif value == "Cor":
-            entry_value = cor
-        elif value == "Cliente":
-            entry_value = client
-        elif label == "Gramatura (g/m²)": 
-            entry_value = gramatura_state[0].replace('.', ',')
-        elif label == "Caixa": # <<< INICIALIZAÇÃO DA CAIXA
-            entry_value = str(caixa or "")
-        elif value == "mtf":
-            entry_value = machine
-        elif value == "turno":
-            entry_value = get_turno()
-        elif value == "data_tingimento":
-            entry_value = order_date if order_date else data_formatada
-        elif value == "Ordem":
-            entry_value = order_number if order_number else ""
-        elif label == "Metros":
-            # Valor inicial é calculado com o peso (vazio) e a gramatura inicial
-            entry_value = calcular_metros("", gramatura_state[0]) # <--- Usa o estado mutável
-        
-        #  Inicialização da Distribuição >>>
-        elif label == "Distribuição": 
-            # Metros inicial (com PONTO)
-            metros_inicial = calcular_metros("", gramatura_state[0])
-            # Caixa inicial (string, pode ser vazia ou None do banco)
-            caixa_inicial = str(caixa or "0") 
-            entry_value = calcular_distribuicao(metros_inicial, caixa_inicial) # Retorna VÍRGULA
-            
-        elif label == PESO_LABEL:
-            #  Valor inicial do Peso
-            entry_value = "0.000" if is_new_order else "" # AJUSTADO: Inicializa com PONTO
-        elif label == "Observações":
-            entry_value = order_details.get('Observacoes', '')
-        elif label == "Quant. Cópias": #  Valor inicial para Cópias
-            entry_value = "1"
-        else:
-            entry_value = ""
-
-        # ====================================================================
-        # CORREÇÃO PARA AUTOCOMPLETE: Usa Frame e Pack para o campo "Artigo"
-        # ====================================================================
-        if label == "Artigo":
-            Label(form_window, text=label).grid(row=row_index, column=0, padx=10, pady=5, sticky="w")
-            
-            # 1. Cria um Frame que ocupará a célula (row_index, 1) do grid
-            autocomplete_frame = tk.Frame(form_window)
-            autocomplete_frame.grid(row=row_index, column=1, padx=10, pady=5, sticky="ew")
-            
-            # 2. Cria a Entry DENTRO do Frame
-            entry = Entry(autocomplete_frame, width=30)
-            entry.insert(0, entry_value)
-            entry.pack(fill="x", expand=True) # Usa pack para gerenciar a Entry dentro do Frame
-            entries[label] = entry
-            
-            # 3. Cria a Listbox DENTRO do Frame (IMPORTANTE: Garante o Frame como pai)
-            autocomplete_listbox = tk.Listbox(autocomplete_frame, height=6, width=30)
-            autocomplete_listbox.pack(fill="x", expand=True)
-            autocomplete_listbox.pack_forget() # Esconde inicialmente
-
-            # Re-bind o evento de seleção
-            autocomplete_listbox.bind("<<ListboxSelect>>", on_select_artigo)
-            
-            # 4. Bindings de Autocomplete
-            if is_new_order:
-                # BIND ALTERADO PARA USAR O DEBOUNCE
-                entry.bind("<KeyRelease>", on_key_release_artigo)
-                
-                # Bind para esconder a listbox ao perder o foco
-                def hide_listbox(event):
-                    # Se o foco for para a listbox (clique), não esconde
-                    if form_window.focus_get() != autocomplete_listbox:
-                        autocomplete_listbox.pack_forget()
-                
-                entry.bind("<FocusOut>", hide_listbox)
-                autocomplete_listbox.bind("<FocusOut>", hide_listbox)
-
-            # Define o estado de readonly (se não for nova ordem)
-            if not is_new_order and label in readonly_if_existing:
-                entry.config(state="readonly")
-            
-            row_index += 1
-            continue # Pula o processamento geral abaixo e continua o loop
-
-        # ====================================================================
-        
-        # Cria o tk.Entry para todos os outros campos
-        Label(form_window, text=label).grid(row=row_index, column=0, padx=10, pady=5, sticky="w")
-        entry = Entry(form_window, width=30)
-        entry.insert(0, entry_value)
-        entry.grid(row=row_index, column=1, padx=10, pady=5)
-        entries[label] = entry
-
-        # --- Lógica para definir campos readonly ---
-        is_readonly = False
-        
-        # 1. Campos sempre readonly (turno, metros, cor, gramatura, caixa, distribuição)
-        if label in readonly_always or label in readonly_fixed:
-            is_readonly = True
-        
-        # 2. Campos readonly se a ordem existe
-        elif not is_new_order and label in readonly_if_existing:
-            is_readonly = True
-
-        if is_readonly:
-            entry.config(state="readonly")
-        # ------------------------------------------
-
-        # --- BINDINGS ESPECÍFICOS ---
-
-        # Bindings existentes
-        if label == PESO_LABEL:
-            # 1. BINDING KeyRelease: Limpeza de entrada, formatação de display (com ponto) e Cálculo de Metros E Distribuição
-            # ATUALIZAR_METROS JÁ CHAMA ATUALIZar_DISTRIBUICAO AGORA
-            entry.bind("<KeyRelease>", lambda ev, en=entry: [formatar_decimal_input(ev, en), atualizar_metros(ev)])
-            
-            # 2. BINDING FocusOut: Formatação final para X.XXX
-            entry.bind("<FocusOut>", lambda ev, en=entry: formatar_peso_output(ev, en))
-
-        if label == "Data Tingimento" and not is_readonly:
-            entry.bind("<KeyRelease>", mascara_data)
-
-        if label == "Quant. Cópias" and not is_readonly:
-            entry.bind("<KeyRelease>", lambda ev, en=entry: formatar_inteiro(ev, en))
-
-        #  Bindings para "Tambores" (força inteiro, pois é editável) >>>
-        if label == TAMBORES_LABEL and not is_readonly:
-            entry.bind("<KeyRelease>", lambda event, e=entry: formatar_inteiro(event, e))
-
-        # <<< NOVO BINDING: Caixa deve atualizar a Distribuição >>>
-        if label == "Caixa" and not is_readonly: 
-            # O campo Caixa deve ser formatado para inteiro e, em seguida, atualizar a Distribuição
-            entry.bind("<KeyRelease>", lambda ev, en=entry: [formatar_inteiro(ev, en), atualizar_distribuicao(ev)])
-            
-        if label == "Operador" and not is_readonly:
-            # Vincula a busca do nome do operador apenas se o campo for editável
-            entry.bind("<FocusOut>", lambda event, entry=entry: update_operator_name(event, entry))
-            
-        # -----------------------------
-        row_index += 1
-
-    # Chamada inicial para preencher 'Metros' e 'Distribuição'
-    atualizar_metros()
-
-    def print_order():
-        order_data = {}
-        for label, widget in entries.items():
-            if isinstance(widget, Text):
-                value = widget.get("1.0", "end-1c")
-            else:
-                value = widget.get()
-            order_data[label] = value
-
-        order_number = order_data.get("Ordem", None)
-
-        # pedido_especial = None
-        # if order_number:
-        #     pedido_especial = get_pedido_especial(order_number)
-
-        printer_name = r'ELGIN i8'
-
+    def format_peso_output(self):
         try:
+            val = float(self.inputs[PESO_LABEL].text().replace(',', '.'))
+            self.inputs[PESO_LABEL].setText(f"{val:.3f}")
+        except:
+            self.inputs[PESO_LABEL].setText("0.000")
+
+    def update_calculations(self):
+        peso = self.inputs[PESO_LABEL].text()
+        metros = calcular_metros(peso, self.gramatura_val)
+        self.inputs["Metros"].setText(metros)
+        ordem = self.inputs["Ordem"].text()
+        if self.data.get("Ordem") and peso.strip():
+            if self.caixa_worker and self.caixa_worker.isRunning():
+                self.caixa_worker.terminate() 
+            self.caixa_worker = CaixaWorker(ordem, peso)
+            self.caixa_worker.result_ready.connect(self.update_caixa_ui)
+            self.caixa_worker.start()
+        self.update_print_button_state() 
+
+    @Slot(str)
+    def update_caixa_ui(self, caixa):
+        caixa_limpa = str(caixa).strip()
+        if not caixa_limpa or caixa_limpa == '0':
+            self.inputs["Caixa"].setText("Sem Padrão de Caixa")
+        else:
+            self.inputs["Caixa"].setText(caixa)
+        self.update_print_button_state()
+
+    def initial_calculations(self):
+        if self.data.get("Metros"):
+             val = str(self.data.get("Metros"))
+             clean = extract_float_from_text(val)
+             if clean > 0:
+                self.inputs["Metros"].setText(f"{int(clean):,}".replace(",", "."))
+             else:
+                self.update_calculations()
+        else:
+             self.update_calculations()
+
+    def print_order_logic(self):
+        if not self.is_all_mandatory_fields_filled():
+            QMessageBox.warning(self, "Atenção", "Preencha todos os campos obrigatórios antes de imprimir.")
+            return
+        order_data = {}
+        mapping = {
+            "Ordem": "Ordem", "Artigo": "Artigo", "Cor": "Cor", "Volume Prog": "Volume Prog",
+            "Cliente": "Cliente", "Caixa": "Caixa",
+            "MTF": "MTF", "Turno": "Turno", "Data Tingimento": "Data Tingimento",
+            PESO_LABEL: PESO_LABEL, "Metros": "Metros",
+            "Observações": "Observações", "Tambores": "Tambores", "Nº Cortes": "Nº Cortes",
+            "Elasticidade Acab": "Elasticidade Acab", "Largura Acab": "Largura Acab",
+            "Distribuição": "Distribuição"
+        }
+        for label_ui, key_ui in self.inputs.items():
+            if label_ui in mapping:
+                order_data[label_ui] = key_ui.text()
+        
+        order_data["Gramatura"] = str(extract_float_from_text(self.gramatura_val))
+        order_data["Operador"] = self.inputs["Nome Operador"].text() if self.inputs["Nome Operador"].text() else self.inputs["Operador"].text()
+        order_data["Quantity"] = order_data.get("Volume Prog")
+        
+        try:
+            printer_name = r'ELGIN i8'
             printer_handle = win32print.OpenPrinter(printer_name)
             hdc = win32ui.CreateDC()
             hdc.CreatePrinterDC(printer_name)
-
-            if pedido_especial and pedido_especial.upper() == 'SIM': # <--- USAR A VARIÁVEL RECEBIDA
-                titulo = "Ficha de Artigo         *** PedidoEspecial ***"
-            else:
-                titulo = "Ficha do Artigo"
+            
+            pedido_especial = self.data.get("PedidoEspecial", "NÃO")
+            titulo = "Ficha de Artigo         *** PedidoEspecial ***" if str(pedido_especial).upper() == 'SIM' else "Ficha do Artigo"
 
             hdc.StartDoc(titulo)
             hdc.StartPage()
-
             hdc.TextOut(10, 10, titulo)
 
-            pos_inicial_x = 30
-            pos_inicial_y = 50
-            largura_celula_nome = 250
-            largura_celula_valor = 290
-            altura_celula = 50
-            linha_altura = 15
+            pos_x, pos_y = 30, 50
+            w_name, w_val, h_cell = 250, 290, 50
+            
+            print_order_list = ["Ordem", "Artigo", "Cor", "Volume Prog", "Data Tingimento", 
+                                "Elasticidade Acab", "Largura Acab", "Cliente", "MTF", 
+                                "Nº Cortes", "Distribuição", "Operador", "Turno", "Tambores", "Caixa", 
+                                PESO_LABEL, "Metros", "Observações"]
 
-            for label, value in order_data.items():
-                hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y + altura_celula)
-                hdc.LineTo(pos_inicial_x, pos_inicial_y + altura_celula)
-                hdc.LineTo(pos_inicial_x, pos_inicial_y)
-
-                hdc.MoveTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y + altura_celula)
-                hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-
-                hdc.TextOut(pos_inicial_x + 10, pos_inicial_y + 15, label)
-
-                # NOVO TRATAMENTO PARA COR
-                if label == "Cor":
-                    # 1. Tenta a lógica especial para "enfestado" ou "enfraldado" (mantendo o comportamento existente)
-                    if any(x in value.lower() for x in ["enfestado", "enfraldado"]):
-                        palavra_especial = None
-                        for termo in ["enfestado", "enfraldado"]:
-                            if termo in value.lower():
-                                palavra_especial = termo
-                                break
-
-                        if palavra_especial:
-                            index = value.lower().find(palavra_especial)
-                            texto_antes = value[:index].rstrip()
-                            texto_depois = value[index:].lstrip()
-
-                            hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, texto_antes)
-                            pos_inicial_y += altura_celula
-
-                            # Redesenha a linha divisória e célula para a segunda parte da palavra
-                            hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y)
-
-                            hdc.MoveTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-
-                            hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, texto_depois)
-                            pos_inicial_y += altura_celula
-                            continue # Continua para a próxima label
-
-                    # 2. Se não for caso especial, aplica a quebra de linha padrão para Cor
-                    linhas_texto = split_text(value, largura_celula_valor - 20, hdc)
-                    if linhas_texto:
-                        hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, linhas_texto[0])
-                        pos_inicial_y += altura_celula
-
-                        for linha in linhas_texto[1:]:
-                            # Redesenha a linha divisória e célula para linhas adicionais
-                            hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y)
-
-                            hdc.MoveTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-
-                            hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, linha)
-                            pos_inicial_y += altura_celula
-                    
-                    hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                    hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                    pos_inicial_y += 5
-                    
-                    continue # Continua para a próxima label
-
-                elif label == "Cliente":
-                    linhas_texto = split_text(value, largura_celula_valor - 20, hdc)
-                    if linhas_texto:
-                        hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, linhas_texto[0])
-                        pos_inicial_y += altura_celula
-
-                        for linha in linhas_texto[1:]:
-                            hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x, pos_inicial_y)
-
-                            hdc.MoveTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y + altura_celula)
-                            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-
-                            hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, linha)
-                            pos_inicial_y += altura_celula
-
-                    hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-                    hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-                    pos_inicial_y += 5
-
-                else:
-                    hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, value)
-                    pos_inicial_y += altura_celula
+            for label in print_order_list:
+                val = order_data.get(label, "")
+                hdc.MoveTo(pos_x, pos_y); hdc.LineTo(pos_x + w_name, pos_y); hdc.LineTo(pos_x + w_name, pos_y + h_cell); hdc.LineTo(pos_x, pos_y + h_cell); hdc.LineTo(pos_x, pos_y)
+                hdc.MoveTo(pos_x + w_name, pos_y); hdc.LineTo(pos_x + w_name + w_val, pos_y); hdc.LineTo(pos_x + w_name + w_val, pos_y + h_cell); hdc.LineTo(pos_x + w_name, pos_y)
+                hdc.TextOut(pos_x + 10, pos_y + 15, label)
+                hdc.TextOut(pos_x + w_name + 10, pos_y + 15, str(val)[0:35])
+                pos_y += h_cell
 
             qr_data = {
-                "Ordem":    remover_acentos(order_data.get("Ordem")),
-                "VolumeProg": remover_acentos(order_data.get("Quantity") or order_data.get("Volume Prog")),
-                "Artigo":   remover_acentos(order_data.get("Artigo")),
-                "Cor":      remover_acentos(order_data.get("Cor")),
-                "Tambores": remover_acentos(order_data.get(TAMBORES_LABEL)),
-                "Caixa": remover_acentos(order_data.get("Caixa")),
-                "Peso":     remover_acentos(order_data.get(PESO_LABEL)),
-                "Metros":   remover_acentos(order_data.get("Metros")), # <<< ADICIONADO: Metros
-                "Distribuicao": remover_acentos(order_data.get("Distribuição")), # <<< ADICIONADO: Distribuição
+                "Ordem": remover_acentos(order_data.get("Ordem")),
+                "VolumeProg": clean_float_for_qr(order_data.get("Quantity") or order_data.get("Volume Prog")),
+                "Artigo": remover_acentos(order_data.get("Artigo")),
+                "Cor": remover_acentos(order_data.get("Cor")),
+                "Tambores": clean_float_for_qr(order_data.get(TAMBORES_LABEL)),
+                "Caixa": remover_acentos(order_data.get("Caixa")) if order_data.get("Caixa") != "Sem Padrão de Caixa" else "SP",
+                "Peso": clean_float_for_qr(order_data.get(PESO_LABEL)),
+                "Metros": clean_float_for_qr(order_data.get("Metros")), 
                 "DataTingimento": order_data.get("Data Tingimento", ""),
                 "NumCorte": order_data.get("Nº Cortes", ""),
             }
-
-            cor_original = order_data.get("Cor")
-            cor_sem_acentos = remover_acentos(cor_original)
-            qr_json = json.dumps(qr_data)
-
-            print("Conteúdo do JSON para o QR Code:")
-            print(qr_json)
-
-            pasta_qr = "qrcodes"
-            if not os.path.exists(pasta_qr):
-                os.makedirs(pasta_qr)
-
-            caminho_qr = os.path.join(pasta_qr, f"qrcode.png")
-            caminho_json = os.path.join(pasta_qr, f"dados.json")
-
-            with open(caminho_json, "w") as f_json:
-                f_json.write(qr_json)
-
-            qr_imagem = qrcode.make(qr_json)
-            qr_imagem.save(caminho_qr)
-
-            page_width = hdc.GetDeviceCaps(110)
-            tamanho_qr = 200
-            pos_qr_x = (page_width - tamanho_qr) // 2
-            pos_qr_y = pos_inicial_y + 20
-
-            imagem_qr = Image.open(caminho_qr)
-            dib = ImageWin.Dib(imagem_qr)
-            dib.draw(hdc.GetHandleOutput(), (pos_qr_x, pos_qr_y, pos_qr_x + tamanho_qr, pos_qr_y + tamanho_qr))
+            
+            img_qr = qrcode.make(json.dumps(qr_data))
+            path_qr = "temp_qr.png"
+            img_qr.save(path_qr)
+            
+            img_pil = Image.open(path_qr)
+            qr_sz = 350 
+            img_resized = img_pil.resize((qr_sz, qr_sz), Image.NEAREST)
+            dib = ImageWin.Dib(img_resized)
+            
+            qr_x = 100 
+            qr_y = pos_y + 20
+            dib.draw(hdc.GetHandleOutput(), (qr_x, qr_y, qr_x + qr_sz, qr_y + qr_sz))
 
             hdc.EndPage()
             hdc.EndDoc()
             hdc.DeleteDC()
-
-            print("Impressão realizada com sucesso!")
-            print("DADOS PARA IMPRESSÃO:")
-            pprint(order_data)
+            win32print.ClosePrinter(printer_handle)
+            QMessageBox.information(self, "Sucesso", "Ficha enviada para impressora!")
         except Exception as e:
-            print(f"Erro ao imprimir: {e}")
-        finally:
-            if 'printer_handle' in locals():
-                win32print.ClosePrinter(printer_handle)
+            QMessageBox.critical(self, "Erro de Impressão", f"Não foi possível imprimir:\n{str(e)}")
 
-    print_button = ctk.CTkButton(form_window, text="Imprimir", command=print_order)
-    apply_button_style(print_button)
-    print_button.bind("<Enter>", lambda event: on_enter(event, print_button))
-    print_button.bind("<Leave>", lambda event: on_leave(event, print_button))
-    print_button.grid(row=len(tabela_infos), columnspan=2, pady=20)
-
-def imprimir_dados_reprocesso():
-    quant_kg = entry_quant_kg.get()
-    defeito = entry_defeito.get()
-    data = datetime.now().strftime('%d/%m/%Y')
-    vistoria = entry_vistoria.get()
-    ordem = entry_ordem.get()
-
-    titulo_linha1 = "Reprocesso"
-    titulo_linha2 = "Ficha de Artigo"
-
-    tabela_infos = [
-        ["Quant. kg", quant_kg],
-        ["Defeito", defeito],
-        ["Data", data],
-        ["Vistoria", vistoria],
-        ["Ordem", ordem]
-    ]
-
-    printer_name = r'ELGIN i8'
-
-    try:
-        printer_handle = win32print.OpenPrinter(printer_name)
-        print(f"Conectado à impressora: {printer_name}")
-
-        hdc = win32ui.CreateDC()
-        hdc.CreatePrinterDC(printer_name)
-
-        hdc.StartDoc("Dados de Reprocesso")
-        hdc.StartPage()
-
-        pos_inicial_x = 30
-        pos_inicial_y = 100
-        largura_celula_nome = 250
-        largura_celula_valor = 290
-        altura_celula = 50
-
-        hdc.TextOut(pos_inicial_x, pos_inicial_y, titulo_linha1)
-        pos_inicial_y += 40
-
-        hdc.TextOut(pos_inicial_x, pos_inicial_y, titulo_linha2)
-        pos_inicial_y += 40
-
-        for linha in tabela_infos:
-            hdc.MoveTo(pos_inicial_x, pos_inicial_y)
-            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y + altura_celula)
-            hdc.LineTo(pos_inicial_x, pos_inicial_y + altura_celula)
-            hdc.LineTo(pos_inicial_x, pos_inicial_y)
-
-            hdc.MoveTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y)
-            hdc.LineTo(pos_inicial_x + largura_celula_nome + largura_celula_valor, pos_inicial_y + altura_celula)
-            hdc.LineTo(pos_inicial_x + largura_celula_nome, pos_inicial_y)
-
-            hdc.TextOut(pos_inicial_x + 10, pos_inicial_y + 15, linha[0])
-            hdc.TextOut(pos_inicial_x + largura_celula_nome + 10, pos_inicial_y + 15, linha[1])
-
-            pos_inicial_y += altura_celula
-
-        hdc.EndPage()
-        hdc.EndDoc()
-        hdc.DeleteDC()
-
-        entry_quant_kg.delete(0, 'end')
-        entry_defeito.delete(0, 'end')
-        entry_data.delete(0, 'end')
-        entry_vistoria.delete(0, 'end')
-        entry_ordem.delete(0, 'end')
-
-        win32print.ClosePrinter(printer_handle)
-        print("Impressão concluída.")
-
-    except Exception as e:
-        print(f"Erro ao se conectar à impressora: {e}")
-        
-# Interface principal
-class App(ctk.CTk):
+# --- JANELA PRINCIPAL MELHORADA ---
+class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.setWindowTitle("Sistema de Programação - Ordem de Produção")
+        self.resize(1400, 850)
+        if os.path.exists("C:/FichaArtigo/icon_form.ico"):
+            self.setWindowIcon(QIcon("C:/FichaArtigo/icon_form.ico"))
 
-        self.title("Programação Ordem de Produção")
-        icon_path = os.path.abspath("C:/FichaArtigo/icon_form.ico")
-        self.iconbitmap(icon_path)
-        
-        #  Dados de Autocomplete >>>
         self.autocomplete_data = []
-        self.load_autocomplete_data()
-
-        # Tamanho da Tela
-        window_width = 1200
-        window_height = 600
-
-        # Centraliza a janela
-        center_window(self, window_width, window_height)
-
-        # Cria estilo personalizado para as abas
-        style = ttk.Style()
-        style.theme_use('default')
-        style.configure(
-            "TNotebook.Tab",
-            background="white",  # Cor de fundo das abas
-            foreground="black",  # Cor do texto
-            font=("Arial", 16, "bold"),
-            padding=[10, 5],
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", "#A31D1D")],  # Cor da aba selecionada
-            foreground=[("selected", "white")],  # Cor do texto na aba selecionada
-        )
-
-        # Cria o Notebook para as abas
-        self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="both", expand=True, padx=10, pady=10)
-
-        # Aba Tingimento
-        self.tingimento_frame = ctk.CTkFrame(self.notebook, fg_color="#9AA6B2")
-        self.notebook.add(self.tingimento_frame, text="Tingimento")
-        self.create_tingimento_tab()
-
-        # Aba Retingimento
-        self.retingimento_frame = ctk.CTkFrame(self.notebook, fg_color="#9AA6B2")
-        self.notebook.add(self.retingimento_frame, text="Retingimento")
-        self.create_retingimento_tab()
-
-        version_label = ctk.CTkLabel(self, text=f"Versão {APP_VERSION}", font=("Arial", 12), fg_color="#9AA6B2")
-        version_label.pack(side="bottom", pady=5)
-
-    def load_autocomplete_data(self):
-        """Busca artigos e cores do endpoint de tinturariaDados (via API/Cache) para popular o autocomplete."""
-        print("DEBUG: Iniciando busca de dados para autocomplete...")
+        self.current_theme = 'light' 
         
-        # 1. Obter o DataFrame da função robusta (API-First, Cache-Fallback)
-        df = fetch_data_from_db(search_term=None)
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(25, 25, 25, 25)
+        main_layout.setSpacing(15)
+
+        self.tabs = QTabWidget()
+        main_layout.addWidget(self.tabs)
+
+        self.setup_tab_tingimento()
+        self.setup_tab_retingimento()
         
-        if df is None or df.empty:
-            print("❌ DEBUG: Não foi possível carregar dados de ordens (API ou Cache vazio).")
-            self.autocomplete_data = []
-            return
+        footer_layout = QHBoxLayout()
+        lbl_ver = QLabel(f"v{APP_VERSION}")
+        lbl_ver.setStyleSheet("color: #9CA3AF; font-weight: 600; font-size: 11px;")
+        footer_layout.addStretch()
+        footer_layout.addWidget(lbl_ver)
+        main_layout.addLayout(footer_layout)
+        
+        QTimer.singleShot(100, self.refresh_data)
+
+    def toggle_theme(self):
+        if self.current_theme == 'light':
+            QApplication.instance().setStyleSheet(DARK_STYLESHEET)
+            self.current_theme = 'dark'
+            self.btn_toggle_theme.setText("Tema Claro")
+        else:
+            QApplication.instance().setStyleSheet(LIGHT_STYLESHEET)
+            self.current_theme = 'light'
+            self.btn_toggle_theme.setText("Tema Escuro")
+
+    def setup_tab_tingimento(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(15)
+        layout.setContentsMargins(20, 20, 20, 20)
+        
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
+        
+        self.txt_search = QLineEdit()
+        self.txt_search.setPlaceholderText("Pesquisar por Nº Ordem...")
+        self.txt_search.setFixedWidth(380)
+        self.txt_search.setStyleSheet("font-size: 14px;")
+        self.txt_search.returnPressed.connect(self.search_data)
+        
+        btn_search = QPushButton("Pesquisar")
+        btn_search.clicked.connect(self.search_data)
+        btn_search.setFixedWidth(140)
+        
+        btn_refresh = QPushButton("Atualizar")
+        btn_refresh.clicked.connect(self.refresh_data)
+        btn_refresh.setFixedWidth(130)
+        btn_refresh.setStyleSheet("""
+            QPushButton {
+                background-color: #00897B; 
+                color: white;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #00796B;
+            }
+            QPushButton:pressed {
+                background-color: #004D40;
+            }
+        """)
+        
+        self.btn_toggle_theme = QPushButton("Tema Escuro")
+        self.btn_toggle_theme.clicked.connect(self.toggle_theme)
+        self.btn_toggle_theme.setFixedWidth(150)
+        self.btn_toggle_theme.setStyleSheet("""
+            QPushButton {
+                background-color: #3B82F6;
+            }
+            QPushButton:hover {
+                background-color: #2563EB;
+            }
+        """)
+        
+        btn_add = QPushButton("Nova Ordem")
+        btn_add.clicked.connect(self.add_new_order)
+        btn_add.setFixedWidth(150)
+        btn_add.setStyleSheet("""
+            QPushButton {
+                background-color: #059669;
+            }
+            QPushButton:hover {
+                background-color: #047857;
+            }
+        """)
+        
+        toolbar.addWidget(self.txt_search)
+        toolbar.addWidget(btn_search)
+        toolbar.addWidget(btn_refresh)
+        toolbar.addStretch()
+        toolbar.addWidget(self.btn_toggle_theme)
+        toolbar.addWidget(btn_add)
+        layout.addLayout(toolbar)
+        
+        self.table = QTableWidget()
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False) 
+        self.table.verticalHeader().setDefaultSectionSize(50)
+        
+        headers = ["Ordem", "Volume", "Artigo", "Cor", "Data Pedido", "Cliente"]
+        self.table.setColumnCount(len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        
+        header_view = self.table.horizontalHeader()
+        header_view.setSectionResizeMode(QHeaderView.Stretch)
+        header_view.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        
+        self.table.doubleClicked.connect(self.on_table_double_click)
+        layout.addWidget(self.table)
+        self.tabs.addTab(tab, "TINGIMENTO")
+
+    def setup_tab_retingimento(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setAlignment(Qt.AlignTop)
+        layout.setContentsMargins(60, 40, 60, 40)
+        
+        grp = QGroupBox("Ficha de Reprocesso")
+        grp.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        form = QFormLayout(grp)
+        form.setSpacing(15)
+        form.setLabelAlignment(Qt.AlignRight)
+        form.setContentsMargins(20, 25, 20, 20)
+        
+        self.re_inputs = {}
+        fields = ["Quant. kg", "Defeito", "Data", "Vistoria", "Ordem"]
+        placeholders = {
+            "Quant. kg": "Ex: 50.0", 
+            "Defeito": "Ex: Mancha de tinta", 
+            "Vistoria": "Ex: João Silva", 
+            "Ordem": "Ex: 123456"
+        }
+        
+        for f in fields:
+            inp = QLineEdit()
+            inp.setMinimumHeight(40)
+            if f in placeholders:
+                inp.setPlaceholderText(placeholders[f])
+            self.re_inputs[f] = inp
             
-        # Colunas esperadas: 'Artigo' e 'Cor' (que são criadas em fetch_data_from_db)
-        if 'Artigo' not in df.columns or 'Cor' not in df.columns:
-            print("❌ DEBUG: Colunas 'Artigo' ou 'Cor' não encontradas no DataFrame processado.")
-            self.autocomplete_data = []
-            return
-
-        artigos = []
-        # 2. Processamento
-        for _, row in df.iterrows():
-            # Artigo é a base, Cor é a cor
-            artigo_base = str(row['Artigo']).strip()
-            cor = str(row['Cor']).strip()
+            label = QLabel(f"{f}:")
+            label.setStyleSheet("font-weight: 600;")
+            form.addRow(label, inp)
             
-            if artigo_base and artigo_base != 'NAN':
-                 artigos.append((artigo_base, cor))
-
-        # 3. Remoção de duplicatas e ordenação
-        self.autocomplete_data = sorted(list(set(artigos)))
-        print(f"✅ {len(self.autocomplete_data)} artigos carregados (nome + cor) para o autocomplete.")
-
-            
-    def create_tingimento_tab(self):
-
-        # Frame para agrupar entrada de texto e botões
-        search_frame = ctk.CTkFrame(self.tingimento_frame, fg_color="#9AA6B2")
-        search_frame.pack(fill="x", padx=10, pady=5)
-
-        # Campo de entrada para pesquisa
-        self.search_entry = ctk.CTkEntry(search_frame, width=300)
-        self.search_entry.pack(side="left", padx=(0, 10), pady=5)
-
-        # Botão de pesquisa
-        self.search_button = ctk.CTkButton(
-            search_frame,
-            text="Pesquisar",
-            command=self.search_data,
-            fg_color="#A31D1D",
-            text_color="white",
-            font=("Arial", 16, "bold"),
-            width=150,
-        )
-
-        apply_button_style(self.search_button)
-
-        self.search_button.bind("<Enter>", lambda event: on_enter(event, self.search_button))
-        self.search_button.bind("<Leave>", lambda event: on_leave(event, self.search_button))
-
-        self.search_button.pack(side="left", padx=(0, 10), pady=5)
-
-        # Botão Atualizar
-        self.refresh_button = ctk.CTkButton(
-            search_frame,
-            text="Atualizar",
-            command=self.refresh_data,
-            fg_color="#A31D1D",
-            text_color="white",
-            font=("Arial", 16, "bold"),
-            width=150,
-        )
-
-
-        apply_button_style(self.refresh_button)
-
-        # Adicionando eventos de hover
-        self.refresh_button.bind("<Enter>", lambda event: on_enter(event, self.refresh_button))
-        self.refresh_button.bind("<Leave>", lambda event: on_leave(event, self.refresh_button))
-
-        self.refresh_button.pack(side="left", pady=5)
+        self.re_inputs["Data"].setText(datetime.now().strftime("%d/%m/%Y"))
+        self.re_inputs["Data"].textEdited.connect(lambda t: self.mask_date_generic(t, self.re_inputs["Data"]))
         
-        #  Botão Adicionar Ordem ---
-        self.add_order_button = ctk.CTkButton(
-            search_frame,
-            text="Adicionar Ordem",
-            command=self.add_new_order,  # Chamará a nova função
-            fg_color="#A31D1D",
-            text_color="white",
-            font=("Arial", 16, "bold"),
-            width=150,
-        )
-        apply_button_style(self.add_order_button)
-        self.add_order_button.bind("<Enter>", lambda event: on_enter(event, self.add_order_button))
-        self.add_order_button.bind("<Leave>", lambda event: on_leave(event, self.add_order_button))
-        self.add_order_button.pack(side="left", padx=(10, 0), pady=5)
-        # -----------------------------------
-
-        # Frame e Treeview
-        self.frame = ctk.CTkFrame(self.tingimento_frame, fg_color="#9AA6B2")
-        self.frame.pack(fill="both", expand=True, padx=10, pady=10)
-
-        # Estilo personalizado para o cabeçalho da Treeview
-        style = ttk.Style()
-        style.configure("Treeview.Heading",
-                        background="#A31D1D",
-                        foreground="white",
-                        font=("Arial", 16, "bold"))
-
-        style.map("Treeview.Heading",
-                  background=[("active", "#D3D3D3")],
-                  foreground=[("active", "black")])
-
-        # Estilo das células
-        style.configure("Treeview",
-                        font=("Arial", 14))
-
-        # Criando a Treeview
-        self.tree = ttk.Treeview(self.frame, columns=("Ordem", "Quantity_Display", "Artigo", "Cor", "DtOrdem", "Cliente", "Maquina", "PedidoEspecial", "Gramatura", "Caixa", "Quantity"), show="headings") # <<< ALTERADO
-
-        # DEFINIÇÃO DOS CABEÇALHOS NA ORDEM CORRETA
-        self.tree.heading("Ordem", text="Ordem")
-        self.tree.heading("Quantity_Display", text="Volume Prog") # 
-        self.tree.heading("Artigo", text="Artigo")
-        self.tree.heading("Cor", text="Cor")
-        # self.tree.heading("Quantity", text="Volume Prog") # REMOVIDO
-        self.tree.heading("DtOrdem", text="Data Ordem")
-        self.tree.heading("Cliente", text="Cliente")
-        self.tree.heading("Maquina", text="Máquina")
+        btn_print_re = QPushButton("IMPRIMIR REPROCESSO")
+        btn_print_re.setCursor(Qt.PointingHandCursor)
+        btn_print_re.setMinimumHeight(55)
+        btn_print_re.clicked.connect(self.print_reprocesso)
         
-        # Colunas Ocultas (usadas apenas para passar dados para a próxima tela)
-        self.tree.column("PedidoEspecial", width=0, stretch=tk.NO) 
-        self.tree.column("Gramatura", width=0, stretch=tk.NO) 
-        self.tree.column("Caixa", width=0, stretch=tk.NO) #  Oculta a Caixa (índice 9)
-        self.tree.column("Quantity_Display", width=120, stretch=tk.NO) # Exibe Quantity_Display
-        self.tree.column("Quantity", width=0, stretch=tk.NO) # Oculta o valor bruto (índice 10)
+        layout.addWidget(grp)
+        layout.addSpacing(25)
+        layout.addWidget(btn_print_re)
+        self.tabs.addTab(tab, "REPROCESSO")
 
-        self.tree.pack(fill="both", expand=True, padx=5, pady=5)
-
-        # Evento de duplo clique
-        self.tree.bind("<Double-1>", self.on_treeview_item_double_click)
-
-        # Carregar dados
-        self.refresh_data()
-
-    def create_retingimento_tab(self):
-        # Frame Reprocesso
-        frame_reprocesso = ctk.CTkFrame(self.retingimento_frame, fg_color="#9AA6B2")
-        frame_reprocesso.pack(fill="both", expand=True, padx=10, pady=10)
-
-        labels_reprocesso = ["Quant. kg:", "Defeito:", "Data:", "Vistoria:", "Ordem:"]
-        entries_reprocesso = []
-
-        for i, label in enumerate(labels_reprocesso):
-            ctk.CTkLabel(frame_reprocesso, text=label).grid(row=i, column=0, padx=5, pady=5, sticky='w')
-            entry = ctk.CTkEntry(frame_reprocesso)
-            entry.grid(row=i, column=1, padx=5, pady=5)
-            entries_reprocesso.append(entry)
-
-            # Se for o campo "Data", aplica a máscara de data
-            if label == "Data:":
-                entry.bind("<KeyRelease>", mascara_data)
-
-        # Variáveis globais para os campos
-        global entry_quant_kg, entry_defeito, entry_data, entry_vistoria, entry_ordem
-        entry_quant_kg = entries_reprocesso[0]
-        entry_defeito = entries_reprocesso[1]
-        entry_data = entries_reprocesso[2]
-        entry_vistoria = entries_reprocesso[3]
-        entry_ordem = entries_reprocesso[4]
-
-        # Botão para imprimir reprocesso
-        btn_imprimir_reprocesso = ctk.CTkButton(frame_reprocesso, text="Imprimir", command=imprimir_dados_reprocesso)
-        apply_button_style(btn_imprimir_reprocesso)
-        # Configura os eventos de passar o mouse
-        btn_imprimir_reprocesso.bind("<Enter>", lambda event: on_enter(event, btn_imprimir_reprocesso))
-        btn_imprimir_reprocesso.bind("<Leave>", lambda event: on_leave(event, btn_imprimir_reprocesso))
-        btn_imprimir_reprocesso.grid(row=len(labels_reprocesso), columnspan=2, pady=10)
+    def mask_date_generic(self, text, widget):
+        text = re.sub(r'\D', '', text)
+        if len(text) > 2: text = f"{text[:2]}/{text[2:]}"
+        if len(text) > 5: text = f"{text[:5]}/{text[5:]}"
+        widget.setText(text[:10])
 
     def refresh_data(self):
-        # O refresh_data ainda chama fetch_data_from_db para garantir o dado mais atual
         df = fetch_data_from_db()
-        populate_treeview(self.tree, df)
-        # NOVO: Atualiza os dados do autocomplete ao atualizar a tela principal
-        self.load_autocomplete_data() 
+        self.populate_table(df)
+        self.load_autocomplete(df)
 
     def search_data(self):
-        # 1. Obter o termo de pesquisa
-        search_term = self.search_entry.get().strip()
-        
-        # 2. Obter TODOS os dados do servidor (via API ou Cache)
-        # O argumento é None, forçando a função a retornar todos os dados.
-        df_all = fetch_data_from_db(search_term=None) 
-        
-        if df_all is None:
-            messagebox.showerror("Erro de Busca", "Ocorreu um erro ao buscar dados (API ou Cache vazio).")
-            return
+        term = self.txt_search.text().strip()
+        df = fetch_data_from_db(search_term=term if term else None)
+        self.populate_table(df)
 
-        # 3. Aplicar o filtro no lado do CLIENTE (Pandas)
-        df_filtered = df_all
+    def populate_table(self, df):
+        self.table.setRowCount(0)
+        if df is None or df.empty: return
+        self.table.setRowCount(len(df))
+        cols_map = ["Ordem", "Quantity_Display", "Artigo", "Cor", "DtOrdem", "Cliente"]
+        font_item = QFont()
+        font_item.setPointSize(12)
         
-        if search_term:
-            # Converte a coluna de busca e o termo para string para garantir a comparação
-            search_value = str(search_term)
+        for row_idx, row in df.iterrows():
+            for col_idx, col_name in enumerate(cols_map):
+                val = str(row.get(col_name, ""))
+                item = QTableWidgetItem(val)
+                item.setFont(font_item)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.table.setItem(row_idx, col_idx, item)
             
-            # Tenta converter a coluna 'Ordem' do DF para string antes de filtrar:
-            if 'Ordem' in df_filtered.columns:
-                df_filtered['Ordem'] = df_filtered['Ordem'].astype(str)
-                df_filtered = df_filtered[
-                    df_filtered['Ordem'].str.contains(search_value, case=False, na=False)
-                ]
-            else:
-                # Caso a coluna 'Ordem' não exista (erro de API)
-                messagebox.showerror("Erro de Tabela", "Coluna 'Ordem' não encontrada no DataFrame.")
-                return
+            hidden_data = {
+                "Maquina": row.get("Maquina"),
+                "PedidoEspecial": row.get("PedidoEspecial"),
+                "Gramatura": row.get("Gramatura"),
+                "Caixa": row.get("Caixa"),
+                "Peso": row.get("Peso"),
+                "Quantity": row.get("Quantity"),
+                "Metros": calcular_metros(row.get("Peso"), row.get("Gramatura")) 
+            }
+            self.table.item(row_idx, 0).setData(Qt.UserRole, hidden_data)
 
+    def load_autocomplete(self, df):
+        if df is None or "Artigo" not in df.columns: return
+        artigos = []
+        for _, row in df.iterrows():
+            base = str(row.get('Artigo', '')).strip()
+            cor = str(row.get('Cor', '')).strip()
+            if base and base != 'NAN': artigos.append((base, cor))
+        self.autocomplete_data = sorted(list(set(artigos)))
 
-        # 4. Popula a tabela com o resultado FILTRADO
-        populate_treeview(self.tree, df_filtered)
-        
-    # --- NOVO: Função para abrir o formulário de Adicionar Ordem ---
     def add_new_order(self):
-        open_order_details(
-            order_number="",
-            artigo="",
-            cor="",
-            machine="",
-            client="",
-            order_date="",
-            quantity="0.0000", # AJUSTADO: Inicializa Volume Prog com o valor bruto
-            gramatura="0.00", # Gramatura zero para permitir o cálculo de Metros
-            caixa="", #  Passar Caixa vazia para nova ordem
-            autocomplete_data=self.autocomplete_data #  Passa os dados de Artigo/Cor
-        )
+        dlg = OrderDetailsDialog(self, order_data={}, autocomplete_data=self.autocomplete_data)
+        dlg.exec()
 
-    def on_treeview_item_double_click(self, event):
-        item = self.tree.selection()[0]
-        values = self.tree.item(item, "values")
+    def on_table_double_click(self, index):
+        row = index.row()
+        ordem = self.table.item(row, 0).text()
+        qtd_display = self.table.item(row, 1).text()
+        artigo = self.table.item(row, 2).text()
+        cor = self.table.item(row, 3).text()
+        dt = self.table.item(row, 4).text()
+        cli = self.table.item(row, 5).text()
+        hidden = self.table.item(row, 0).data(Qt.UserRole)
+        order_data = {
+            "Ordem": ordem, "Quantity": qtd_display, "Artigo": artigo, "Cor": cor,
+            "DtOrdem": dt, "Cliente": cli, 
+            "Maquina": hidden.get("Maquina"), 
+            "PedidoEspecial": hidden.get("PedidoEspecial"),
+            "Gramatura": str(hidden.get("Gramatura")),
+            "Caixa": hidden.get("Caixa"),
+            "Peso": str(hidden.get("Peso")),
+            "Metros": hidden.get("Metros")
+        }
+        dlg = OrderDetailsDialog(self, order_data=order_data, autocomplete_data=self.autocomplete_data)
+        dlg.exec()
 
-        # A Treeview agora tem 11 colunas (0 a 10)
-        if len(values) < 11: # <<< ALTERADO: Esperado 11 colunas (incluindo Caixa)
-            print(f"❌ Número incorreto de colunas ({len(values)}) no item da TreeView. Esperado 11.")
+    def print_reprocesso(self):
+        data = {k: v.text() for k, v in self.re_inputs.items()}
+        if not data.get("Ordem") or not data.get("Quant. kg"):
+            QMessageBox.warning(self, "Atenção", "Preencha pelo menos Ordem e Quantidade!")
             return
-
-        order_number, quantity_display, artigo, cor, order_date, client, machine, pedido_especial, gramatura, caixa, quantity_raw = values
-
-        open_order_details(
-            order_number=order_number,
-            artigo=artigo,
-            cor=cor,
-            machine=machine,
-            client=client,
-            order_date=data_formatada,
-            quantity=quantity_raw, # Passa o valor bruto (com ponto)
-            pedido_especial=pedido_especial,
-            gramatura=gramatura, # Passar gramatura para o formulário
-            caixa=caixa, #  Passar o valor da Caixa
-            autocomplete_data=self.autocomplete_data # Passa os dados de Artigo/Cor
-        )
-
+        try:
+            p_name = r'ELGIN i8'
+            h = win32print.OpenPrinter(p_name)
+            hdc = win32ui.CreateDC()
+            hdc.CreatePrinterDC(p_name)
+            hdc.StartDoc("Reprocesso")
+            hdc.StartPage()
+            x, y = 30, 100
+            hdc.TextOut(x, y, "=== REPROCESSO ==="); y+=50
+            hdc.TextOut(x, y, "Ficha de Artigo"); y+=50
+            for k, v in data.items():
+                hdc.TextOut(x, y, f"{k}: {v}")
+                y += 55
+            hdc.EndPage(); hdc.EndDoc(); hdc.DeleteDC()
+            win32print.ClosePrinter(h)
+            for inp in self.re_inputs.values(): 
+                inp.clear()
+            self.re_inputs["Data"].setText(datetime.now().strftime("%d/%m/%Y"))
+            QMessageBox.information(self, "Sucesso", "Reprocesso enviado para impressora!")
+        except Exception as e:
+            QMessageBox.critical(self, "Erro", f"Não foi possível imprimir:\n{str(e)}")
 
 if __name__ == "__main__":
-    entry_quant_kg = None
-    entry_defeito = None
-    entry_data = None
-    entry_vistoria = None
-    entry_ordem = None
+    # --- CORREÇÃO DE DPI E SERRILHADO ---
+    os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
+    if hasattr(Qt, 'AA_EnableHighDpiScaling'):
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    if hasattr(Qt, 'AA_UseHighDpiPixmaps'):
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+
+    init_db()
     
-    init_db() 
+    t1 = threading.Thread(target=run_periodic_ordens_update, daemon=True)
+    t1.start()
+    t2 = threading.Thread(target=run_periodic_operadores_update, daemon=True)
+    t2.start()
     
+    app = QApplication(sys.argv)
     
-    # 1. Thread de atualização contínua de ORDEM
-    threading.Thread(target=run_periodic_ordens_update, daemon=True).start()
+    # --- CONFIGURAÇÃO DE FONTE SUAVIZADA ---
+    font = QFont("Segoe UI", 10) 
+    font.setStyleStrategy(QFont.PreferAntialias)
+    app.setFont(font)
     
-    # 2. Thread de atualização contínua de OPERADORES
-    threading.Thread(target=run_periodic_operadores_update, daemon=True).start()
+    app.setStyleSheet(LIGHT_STYLESHEET) 
     
-    # Chama a função principal do CustomTkinter
-    app = App()
-    app.mainloop()
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
